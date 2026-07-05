@@ -21,7 +21,11 @@ textarea {
 }
 
 button {
-  cursor: default;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
 }
 
 .codex-window {
@@ -82,6 +86,22 @@ button {
   color: inherit;
   padding: 7px 9px;
   text-align: left;
+}
+
+.primary-nav button:hover,
+.thread-row:hover,
+.title-cluster button:hover,
+.top-actions button:hover,
+.diff-actions button:hover,
+.message-tools button:hover,
+.composer button:hover {
+  background: #ededec;
+}
+
+button:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #2f6fed;
+  outline-offset: 2px;
 }
 
 .primary-nav .search {
@@ -214,6 +234,13 @@ kbd {
 
 .title-cluster {
   gap: 9px;
+  min-width: 0;
+}
+
+.title-cluster strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .doc-icon,
@@ -248,6 +275,7 @@ kbd {
 
 .top-actions {
   gap: 9px;
+  flex-shrink: 0;
 }
 
 .conversation {
@@ -268,6 +296,14 @@ kbd {
   margin-top: 22px;
   margin-bottom: 0;
   font-size: 15px;
+}
+
+.agent-line {
+  color: #2c2c2c;
+}
+
+.agent-line.subtle {
+  color: #5f6368;
 }
 
 .conversation code {
@@ -425,10 +461,15 @@ kbd {
   height: 30px;
   border-radius: 50%;
   color: #fff !important;
-  background: #989898 !important;
+  background: #242424 !important;
 }
 
-@media (max-width: 900px) {
+.send-button:disabled {
+  color: #f2f2f2 !important;
+  background: #bdbdbd !important;
+}
+
+@media (max-width: 940px) {
   .codex-window {
     grid-template-columns: 1fr;
   }
@@ -439,5 +480,9 @@ kbd {
 
   .composer {
     width: calc(100% - 32px);
+  }
+
+  .thread-topbar {
+    padding-left: 12px;
   }
 }
