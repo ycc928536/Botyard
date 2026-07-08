@@ -85,6 +85,9 @@ cache/
 src-tauri/gen/
 src-tauri/certificates/
 
+# Tauri externalBin：node 运行时二进制由构建脚本下载，不进 git（只忽略 node-*，sidecar 包装脚本仍提交）
+src-tauri/bin/node-*
+
 # 图标备份（手动改图标前的整目录备份，如 icons.bak.20260708-163257）
 src-tauri/icons.bak.*
 
