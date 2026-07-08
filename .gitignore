@@ -7,3 +7,123 @@ target/
 .DS_Store
 *.log
 *.tsbuildinfo
+.idea
+
+# ============================================================
+# 密钥 / 凭证 (Secrets & Keys) —— 绝不提交
+# ============================================================
+
+# 环境变量与密钥配置（保留示例模板）
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# 私钥 / 证书 / 密钥材料
+*.pem
+*.key
+*.p12
+*.pfx
+*.p8
+*.keystore
+*.jks
+*.der
+
+# 公共证书（如确需提交可信证书，可删除对应行或 git add -f 强制添加）
+*.crt
+*.cer
+*.cert
+
+# 凭据 / 令牌 / 密码文件
+*.secret
+*.token
+*.credential
+*.credentials
+credentials.json
+secrets/
+**/secrets/
+*.tfstate
+*.tfstate.*
+
+# 含认证信息的 dotfiles（按需确认后取消注释）
+# .npmrc
+# .netrc
+
+# ============================================================
+# 数据 (Data) —— 运行时 / 用户数据不提交
+# ============================================================
+
+# 数据库 / 本地存储文件
+*.db
+*.sqlite
+*.sqlite3
+*.duckdb
+*.sql.gz
+*.dump
+*.bak
+
+# 运行时数据目录（注意：这里用具体目录名，避免误伤 apps/desktop/src/data 源码目录）
+/data/
+user-data/
+app-data/
+local-data/
+databases/
+storage/
+.storage/
+.cache/
+cache/
+.local/
+
+# 大数据 / 列式存储
+*.parquet
+
+# 若仓库内含需提交的数据集（如示例 CSV），用 git add -f 强制添加，或在此下方白名单放行
+
+# ============================================================
+# Tauri / 构建生成的密钥与产物
+# ============================================================
+src-tauri/gen/
+src-tauri/certificates/
+
+# 图标备份（手动改图标前的整目录备份，如 icons.bak.20260708-163257）
+src-tauri/icons.bak.*
+
+# AI 生成的图标候选源图（中间产物，最终只用 icon-source.png）
+src-tauri/icons/generated/
+
+# ============================================================
+# AI 工具生成的本地文件 (AI-generated local files)
+# ============================================================
+
+# AI 助手 / Agent 本地状态与缓存目录
+.claude/
+.codex/
+.cursor/
+.aider
+.continue/
+.openai/
+.ollama/
+.lmstudio/
+.workbuddy/
+ai-cache/
+.ai-cache/
+.ai/
+
+# 向量库 / 嵌入存储（本地）
+.chroma/
+chroma/
+faiss_index/
+*.faiss
+
+# 本地模型权重 / 检查点（AI 下载或训练产物）
+*.gguf
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.mlmodel
+*.mlpackage
+*.h5
+*.tflite
+# *.bin        # HuggingFace 旧权重常见扩展名；如仓库含合法 .bin 资源请勿取消注释

@@ -1,5 +1,5 @@
 {
-  "name": "claude-code-desktop-client",
+  "name": "codebench",
   "private": true,
   "type": "module",
   "scripts": {

@@ -10,7 +10,10 @@
     "test": "vitest --run"
   },
   "dependencies": {
+    "@app/protocol": "workspace:*",
     "@tauri-apps/api": "latest",
+    "@tauri-apps/plugin-dialog": "^2.4.1",
+    "@tauri-apps/plugin-shell": "^2.3.5",
     "react": "latest",
     "react-dom": "latest"
   },

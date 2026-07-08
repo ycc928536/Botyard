@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+contents_dir="$(cd "$(dirname "$0")/.." && pwd)"
+resources_dir="$contents_dir/Resources"
+sidecar_dir="$resources_dir/sidecar"
+entry="$sidecar_dir/app/index.js"
+node_bin="$contents_dir/MacOS/node"
+
+if [[ ! -f "$entry" ]]; then
+  echo "{\"type\":\"error\",\"message\":\"Bundled sidecar entry not found: $entry\"}"
+  exit 1
+fi
+
+if [[ ! -x "$node_bin" ]]; then
+  echo "{\"type\":\"error\",\"message\":\"Bundled Node runtime not found: $node_bin\"}"
+  exit 1
+fi
+
+export NODE_PATH="$sidecar_dir/node_modules${NODE_PATH:+:$NODE_PATH}"
+exec "$node_bin" "$entry"

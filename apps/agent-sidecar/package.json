@@ -9,6 +9,10 @@
     "lint": "tsc --noEmit -p tsconfig.json",
     "test": "vitest --run --passWithNoTests"
   },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "latest",
+    "@app/protocol": "workspace:*"
+  },
   "devDependencies": {
     "tsx": "latest",
     "typescript": "latest",

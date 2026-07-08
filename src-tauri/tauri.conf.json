@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Claude Code Desktop",
+  "productName": "Codebench",
   "version": "0.1.0",
-  "identifier": "dev.matrixy.claude-code-desktop",
+  "identifier": "dev.matrixy.codebench",
   "build": {
     "beforeDevCommand": "pnpm --filter @app/desktop dev",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Claude Code Desktop",
+        "title": "Codebench",
         "width": 1280,
         "height": 820,
         "minWidth": 960,
@@ -20,11 +20,32 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src ipc: http://ipc.localhost https://registry.modelcontextprotocol.io https://api.github.com"
     }
   },
   "bundle": {
     "active": true,
-    "targets": "all"
+    "targets": ["app"],
+    "externalBin": [
+      "bin/agent-sidecar",
+      "bin/node"
+    ],
+    "resources": {
+      "../apps/agent-sidecar/dist/index.js": "sidecar/app/index.js",
+      "../apps/agent-sidecar/dist/runner.js": "sidecar/app/runner.js",
+      "../node_modules/.pnpm/@anthropic-ai+claude-agent-sdk@0.3.201_@anthropic-ai+sdk@0.110.0_zod@4.4.3__@modelconte_448e7c98f2cc2f9bb9993ca07ac020ba/node_modules/@anthropic-ai/claude-agent-sdk/": "sidecar/node_modules/@anthropic-ai/claude-agent-sdk/",
+      "../node_modules/.pnpm/@anthropic-ai+sdk@0.110.0_zod@4.4.3/node_modules/@anthropic-ai/sdk/": "sidecar/node_modules/@anthropic-ai/sdk/",
+      "../node_modules/.pnpm/@anthropic-ai+claude-agent-sdk-darwin-arm64@0.3.201/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/": "sidecar/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/",
+      "../node_modules/.pnpm/@modelcontextprotocol+sdk@1.29.0_zod@4.4.3/node_modules/@modelcontextprotocol/sdk/": "sidecar/node_modules/@modelcontextprotocol/sdk/",
+      "../node_modules/.pnpm/zod@4.4.3/node_modules/zod/": "sidecar/node_modules/zod/"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
   }
 }
