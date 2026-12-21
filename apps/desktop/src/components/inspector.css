@@ -1,0 +1,162 @@
+.run-details-panel.inspector {
+  width: clamp(390px, 35vw, 520px);
+  max-width: 100vw;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.inspector .run-details-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-bg);
+}
+
+.inspector .run-details-header > div,
+.inspector details {
+  min-width: 0;
+}
+
+.inspector .run-details-section {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  flex: none;
+  overflow: visible;
+}
+
+.inspector nav {
+  display: flex;
+  gap: 18px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--surface-bg);
+}
+
+.inspector button:not(.run-details-close),
+.inspector input {
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--surface-muted);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  transition: border-color var(--transition-fast), background var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.inspector button:not(.run-details-close) {
+  height: 32px;
+  padding: 0 10px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.inspector nav button[aria-pressed] {
+  height: auto;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  padding: 10px 0;
+  font-size: 13px;
+}
+
+.inspector nav button[aria-pressed="true"] {
+  box-shadow: inset 0 -2px var(--accent-color);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.inspector .run-detail-stat {
+  height: auto !important;
+  padding: 10px 12px !important;
+  border-radius: 10px !important;
+  background: var(--surface-muted) !important;
+}
+
+.inspector .run-detail-stat[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent-color) 8%, var(--surface-bg)) !important;
+  border-color: color-mix(in srgb, var(--accent-color) 45%, var(--border-color)) !important;
+}
+
+.inspector .run-detail-stat strong {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.inspector .run-detail-stat span {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.inspector .run-details-audit-toolbar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.inspector input {
+  min-width: 120px;
+  flex: 1;
+  height: 32px;
+  padding: 0 10px;
+}
+
+.inspector input:focus {
+  outline: none;
+  background: var(--surface-bg);
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.inspector .run-details-events ol {
+  gap: 0;
+  overflow: visible;
+}
+
+.inspector .run-details-events li {
+  display: block;
+  border: none;
+  border-bottom: 1px solid var(--border-color);
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+  min-width: 0;
+}
+
+.inspector summary {
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 9px 8px;
+  border-radius: 7px;
+  transition: background var(--transition-fast);
+}
+
+.inspector summary:hover,
+.inspector button:not(:disabled):not([aria-pressed]):hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.inspector .run-details-events [data-kind="errors"] strong {
+  color: var(--danger);
+}
+
+.inspector .run-details-events li code {
+  display: block;
+  max-height: 32vh;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--code-bg);
+  color: var(--code-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 4px 0 10px;
+  font-size: 12px;
+}
+
+.inspector time {
+  margin-inline-start: 8px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}

@@ -1,0 +1,60 @@
+import type { AgentEvent } from "../services/agentClient";
+import { liveSummary, type RunState } from "../types/app";
+import { appendTextDelta, applyAgentEvent, RECENT_EVENT_LIMIT, summarizeEvents } from "./transcript";
+
+type Delta = Extract<AgentEvent, { type: "text_delta" }>;
+type Commit = (reduce: (state: RunState) => RunState) => void;
+
+function attribute(state: RunState, author?: string, botId?: string) {
+  const last = state.transcript.at(-1);
+  if (!last || !author || last.author || (last.tone && last.tone !== "normal")) return state;
+  return { ...state, transcript: [...state.transcript.slice(0, -1),
+    { ...last, author, ...(botId ? { botId } : {}) }] };
+}
+
+// Keep wire-level counters and the recent event window, while committing text at most
+// once per frame-sized batch. Tool boundaries and approvals must never wait for a timer.
+export function createStreamBatch(commit: Commit, initialAuthor?: string, initialBotId?: string) {
+  let author = initialAuthor;
+  let botId = initialBotId;
+  let pending: Delta[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function flush() {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    if (!pending.length) return;
+    const events = pending;
+    const speaker = author;
+    const speakerBotId = botId;
+    pending = [];
+    const text = events.map(event => event.text).join("");
+    commit(state => {
+      const previous = state.events.length ? state[liveSummary] ?? summarizeEvents(state.events) : summarizeEvents([]);
+      return attribute(appendTextDelta({
+        ...state,
+        [liveSummary]: { ...previous, stats: { ...previous.stats, total: previous.stats.total + events.length } },
+        events: state.events.concat(events).slice(-RECENT_EVENT_LIMIT)
+      }, text), speaker, speakerBotId);
+    });
+  }
+  return {
+    flush,
+    speaker(name: string, id?: string) { flush(); author = name; botId = id; },
+    push(event: AgentEvent) {
+      if (event.type === "text_delta") {
+        pending.push(event);
+        if (pending.length >= 128) flush();
+        else timer ??= setTimeout(flush, 32);
+        return;
+      }
+      flush();
+      const speaker = author;
+      const speakerBotId = botId;
+      commit(state => {
+        const next = applyAgentEvent(state, event);
+        return event.type === "result" && next.transcript !== state.transcript
+          ? attribute(next, speaker, speakerBotId) : next;
+      });
+    }
+  };
+}

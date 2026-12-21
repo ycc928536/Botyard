@@ -1,11 +1,21 @@
+mod agent_cli;
+mod notifications;
+mod bots;
+mod checkpoint;
+mod team_git;
+mod team_checks;
 mod settings_store;
 
 use settings_store::{
-    load_run_settings_from_path, load_workspace_state_from_path, save_run_settings_to_path,
-    save_workspace_state_to_path, RunSettings,
+    append_audit_record_to_path, clear_audit_records_from_path, load_audit_records_from_path,
+    load_run_settings_with_secrets, load_workspace_state_from_path,
+    save_run_settings_with_secrets, save_workspace_state_to_path, AuditRecord, KeychainStore,
+    RunSettings,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
+use std::path::{Component, Path, PathBuf};
 use tauri::Manager;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -39,20 +49,196 @@ struct GitFilePatchSection {
     patch: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskWorktree {
+    cwd: String,
+    branch: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RestoreFile {
+    path: String,
+}
+
+/// Settings, workspace state and audit log live in `~/.agentmatrix/settings.db`.
+/// A database left in the old app-data directory is copied over once (the old file stays as a backup).
 fn settings_db_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    let app_data_dir = app.path().app_data_dir().map_err(|error| error.to_string())?;
-    std::fs::create_dir_all(&app_data_dir).map_err(|error| error.to_string())?;
-    Ok(app_data_dir.join("settings.db"))
+    let home = app.path().home_dir().map_err(|error| error.to_string())?;
+    let legacy_dir = app.path().app_data_dir().map_err(|error| error.to_string())?;
+    resolve_settings_db(&home.join(".agentmatrix"), &legacy_dir)
+}
+
+fn curl_quote(value: &str) -> Result<String, String> {
+    if value.chars().any(|c| c.is_control()) {
+        return Err("地址或 Key 含有非法字符".to_string());
+    }
+    Ok(value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Candidate model-list URLs for an Anthropic-compatible endpoint.
+fn model_list_urls(base_url: &str) -> Vec<String> {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return vec!["https://api.anthropic.com/v1/models?limit=1000".to_string()];
+    }
+    let mut urls = vec![format!("{base}/v1/models?limit=1000")];
+    if let Some(root) = base.strip_suffix("/anthropic") {
+        urls.push(format!("{root}/models"));
+        urls.push(format!("{root}/v1/models"));
+    }
+    urls
+}
+
+fn parse_model_ids(body: &str) -> Option<Vec<String>> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let items = value.get("data")?.as_array()?;
+    let mut ids: Vec<String> = items.iter().filter_map(|item| item.get("id")?.as_str().map(str::to_string)).collect();
+    ids.sort();
+    ids.dedup();
+    if ids.is_empty() { None } else { Some(ids) }
+}
+
+/// Lists the models an endpoint offers. Uses the system curl (system trust store, key passed on stdin, not argv).
+#[tauri::command]
+fn list_models(base_url: String, api_key: String) -> Result<Vec<String>, String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Err("请先填写 API Key".to_string());
+    }
+    let mut last_error = "该端点没有返回模型列表".to_string();
+    for url in model_list_urls(&base_url) {
+        let config = format!(
+            "url = \"{}\"\nheader = \"x-api-key: {key}\"\nheader = \"authorization: Bearer {key}\"\nheader = \"anthropic-version: 2023-06-01\"\n",
+            curl_quote(&url)?,
+            key = curl_quote(key)?
+        );
+        let mut child = Command::new("/usr/bin/curl")
+            .args(["-sS", "-m", "15", "-w", "\n%{http_code}", "-K", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        child.stdin.take().ok_or("无法启动 curl")?.write_all(config.as_bytes()).map_err(|error| error.to_string())?;
+        let output = child.wait_with_output().map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            last_error = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            continue;
+        }
+        let text = String::from_utf8_lossy(&output.stdout).to_string();
+        let (body, status) = text.rsplit_once('\n').unwrap_or((text.as_str(), ""));
+        if let Some(ids) = parse_model_ids(body) {
+            return Ok(ids);
+        }
+        last_error = format!("{url} 返回 HTTP {status}");
+    }
+    Err(last_error)
+}
+
+/// Pasted images are stored under `~/.agentmatrix/attachments/` and handed to the agent as file references.
+#[tauri::command]
+fn save_attachment(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let ext = request
+        .headers()
+        .get("x-ext")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("png")
+        .to_ascii_lowercase();
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes,
+        _ => return Err("附件内容缺失".to_string()),
+    };
+    let home = app.path().home_dir().map_err(|error| error.to_string())?;
+    write_attachment(&home.join(".agentmatrix").join("attachments"), &ext, bytes)
+}
+
+fn write_attachment(dir: &Path, ext: &str, bytes: &[u8]) -> Result<String, String> {
+    if !(1..=5).contains(&ext.len()) || !ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("不支持的附件类型".to_string());
+    }
+    if bytes.is_empty() || bytes.len() > 20 * 1024 * 1024 {
+        return Err("附件为空或超过 20MB".to_string());
+    }
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = dir.join(format!("paste-{nanos}.{ext}"));
+    std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+const ATTACHMENT_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Deletes pasted attachments older than `max_age` that no saved conversation mentions.
+/// `referenced` is the serialized workspace state: transcripts, drafts, queued prompts and
+/// attachment lists all keep the file path, so a file name found anywhere in it is in use.
+fn prune_attachments(dir: &Path, referenced: &str, max_age: std::time::Duration, now: std::time::SystemTime) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        // Only files this app wrote; never touch anything else a user dropped in the folder.
+        if !name.starts_with("paste-") || referenced.contains(&name) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > max_age);
+        if old && std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Startup housekeeping. If the workspace state cannot be read nothing is deleted: without it
+/// there is no way to tell which attachments are still referenced.
+fn prune_unused_attachments(app: &tauri::AppHandle) {
+    let Ok(home) = app.path().home_dir() else { return };
+    let Ok(db) = settings_db_path(app) else { return };
+    let Ok(Some(state)) = load_workspace_state_from_path(&db) else { return };
+    prune_attachments(
+        &home.join(".agentmatrix").join("attachments"),
+        &state.to_string(),
+        ATTACHMENT_MAX_AGE,
+        std::time::SystemTime::now(),
+    );
+}
+
+fn resolve_settings_db(root: &Path, legacy_dir: &Path) -> Result<std::path::PathBuf, String> {
+    std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    let target = root.join("settings.db");
+    let legacy = legacy_dir.join("settings.db");
+    if !target.exists() && legacy.is_file() {
+        for suffix in ["", "-wal", "-shm"] {
+            let from = legacy_dir.join(format!("settings.db{suffix}"));
+            if from.is_file() {
+                std::fs::copy(&from, root.join(format!("settings.db{suffix}"))).map_err(|error| error.to_string())?;
+            }
+        }
+    }
+    Ok(target)
 }
 
 #[tauri::command]
 fn load_run_settings(app: tauri::AppHandle) -> Result<Option<RunSettings>, String> {
-    load_run_settings_from_path(settings_db_path(&app)?).map_err(|error| error.to_string())
+    load_run_settings_with_secrets(settings_db_path(&app)?, &KeychainStore)
 }
 
 #[tauri::command]
 fn save_run_settings(app: tauri::AppHandle, settings: RunSettings) -> Result<(), String> {
-    save_run_settings_to_path(settings_db_path(&app)?, settings).map_err(|error| error.to_string())
+    save_run_settings_with_secrets(settings_db_path(&app)?, settings, &KeychainStore)
 }
 
 #[tauri::command]
@@ -66,17 +252,43 @@ fn save_workspace_state(app: tauri::AppHandle, state: serde_json::Value) -> Resu
 }
 
 #[tauri::command]
+fn append_audit_record(app: tauri::AppHandle, record: AuditRecord) -> Result<(), String> {
+    append_audit_record_to_path(settings_db_path(&app)?, record).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn load_audit_records(
+    app: tauri::AppHandle,
+    thread_id: Option<String>,
+    run_id: Option<String>,
+    limit: Option<u32>,
+) -> Result<Vec<AuditRecord>, String> {
+    load_audit_records_from_path(
+        settings_db_path(&app)?,
+        thread_id.as_deref(),
+        run_id.as_deref(),
+        limit,
+    ).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn clear_audit_records(app: tauri::AppHandle, before: Option<i64>) -> Result<usize, String> {
+    clear_audit_records_from_path(settings_db_path(&app)?, before).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn load_git_diff_summary(cwd: String) -> Result<Vec<ChangedFile>, String> {
+    let repository = git_repository_root(&cwd)?;
     let unstaged = parse_git_numstat_with_status(
-        &run_git(&cwd, &["diff", "--numstat"])?,
+        &run_git(&repository, &["diff", "--numstat"])?,
         ChangedFileStatus::Unstaged,
     );
     let staged = parse_git_numstat_with_status(
-        &run_git(&cwd, &["diff", "--cached", "--numstat"])?,
+        &run_git(&repository, &["diff", "--cached", "--numstat"])?,
         ChangedFileStatus::Staged,
     );
     let untracked = parse_git_untracked_files(&run_git(
-        &cwd,
+        &repository,
         &["ls-files", "--others", "--exclude-standard"],
     )?);
 
@@ -89,8 +301,74 @@ fn load_git_file_patch(
     path: String,
     status: ChangedFileStatus,
 ) -> Result<GitFilePatch, String> {
-    build_git_file_patch_sections(&path, status, |args| run_git(&cwd, args))
-        .map(|sections| GitFilePatch { sections })
+    let repository = git_repository_root(&cwd)?;
+    build_git_file_patch(&repository, &path, status).map(|sections| GitFilePatch { sections })
+}
+
+#[tauri::command]
+fn create_task_worktree(
+    app: tauri::AppHandle,
+    cwd: String,
+    task_id: String,
+) -> Result<TaskWorktree, String> {
+    let repository = git_repository_root(&cwd)?;
+    let branch = task_branch_name(&task_id);
+    let task_name = branch.trim_start_matches("codebench/task-");
+    let worktree_path = task_worktrees_root(&app)?
+        .join(repository_workspace_key(&repository))
+        .join(task_name);
+
+    if worktree_path.exists() {
+        return Err(format!("Task worktree already exists at {}", worktree_path.display()));
+    }
+    let parent = worktree_path.parent().ok_or("Task worktree path has no parent")?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    run_git_args(
+        &repository,
+        &[
+            "worktree".to_string(),
+            "add".to_string(),
+            "-b".to_string(),
+            branch.clone(),
+            worktree_path.to_string_lossy().into_owned(),
+        ],
+    )?;
+
+    Ok(TaskWorktree {
+        cwd: worktree_path.to_string_lossy().into_owned(),
+        branch,
+    })
+}
+
+#[tauri::command]
+fn restore_git_changes(
+    app: tauri::AppHandle,
+    cwd: String,
+    files: Vec<RestoreFile>,
+) -> Result<(), String> {
+    ensure_isolated_task_worktree(&task_worktrees_root(&app)?, &cwd)?;
+    let repository = git_repository_root(&cwd)?;
+    let mut tracked_paths = Vec::new();
+    let mut untracked_paths = Vec::new();
+    for file in files {
+        validate_git_relative_path(&file.path)?;
+        if git_path_is_tracked(&repository, &file.path)? {
+            tracked_paths.push(file.path);
+        } else {
+            untracked_paths.push(file.path);
+        }
+    }
+
+    if !untracked_paths.is_empty() {
+        run_git_args(&repository, &git_clean_args(true, &untracked_paths))?;
+    }
+    if !tracked_paths.is_empty() {
+        run_git_args(&repository, &git_restore_args(&tracked_paths))?;
+    }
+    if !untracked_paths.is_empty() {
+        run_git_args(&repository, &git_clean_args(false, &untracked_paths))?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,7 +381,7 @@ struct DirEntry {
 
 #[tauri::command]
 fn list_directory(cwd: String, path: String) -> Result<Vec<DirEntry>, String> {
-    let full_path = std::path::Path::new(&cwd).join(&path);
+    let full_path = resolve_existing_workspace_path(&cwd, &path)?;
     let mut entries = Vec::new();
 
     let read_dir = std::fs::read_dir(&full_path).map_err(|error| {
@@ -139,14 +417,14 @@ fn list_directory(cwd: String, path: String) -> Result<Vec<DirEntry>, String> {
 
 #[tauri::command]
 fn read_file(cwd: String, path: String) -> Result<String, String> {
-    let full_path = std::path::Path::new(&cwd).join(&path);
+    let full_path = resolve_existing_workspace_path(&cwd, &path)?;
     std::fs::read_to_string(&full_path)
         .map_err(|error| format!("Failed to read {}: {}", full_path.display(), error))
 }
 
 #[tauri::command]
 fn write_file(cwd: String, path: String, content: String) -> Result<(), String> {
-    let full_path = std::path::Path::new(&cwd).join(&path);
+    let full_path = resolve_writable_workspace_path(&cwd, &path)?;
     if let Some(parent) = full_path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
@@ -224,7 +502,7 @@ fn merge_changed_file_status(
     ChangedFileStatus::Mixed
 }
 
-fn run_git(cwd: &str, args: &[&str]) -> Result<String, String> {
+fn run_git(cwd: &Path, args: &[&str]) -> Result<String, String> {
     let output = std::process::Command::new("git")
         .arg("-C")
         .arg(cwd)
@@ -244,11 +522,228 @@ fn run_git(cwd: &str, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+fn run_git_args(cwd: &Path, args: &[String]) -> Result<String, String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if message.is_empty() {
+            format!("git {} exited with status {}", args.join(" "), output.status)
+        } else {
+            message
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn run_git_with_allowed_statuses(
+    cwd: &Path,
+    args: &[&str],
+    allowed_statuses: &[i32],
+) -> Result<String, String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .output()
+        .map_err(|error| error.to_string())?;
+    let code = output.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !allowed_statuses.contains(&code) {
+        return Err(if stderr.is_empty() {
+            format!("git {} exited with status {}", args.join(" "), output.status)
+        } else {
+            stderr
+        });
+    }
+    if code != 0 && stdout.trim().is_empty() && !stderr.is_empty() {
+        return Err(stderr);
+    }
+    Ok(stdout)
+}
+
+fn git_repository_root(cwd: &str) -> Result<PathBuf, String> {
+    let working_directory = canonical_git_working_directory(cwd)?;
+    let root = run_git(&working_directory, &["rev-parse", "--show-toplevel"])?;
+    PathBuf::from(root.trim()).canonicalize().map_err(|error| error.to_string())
+}
+
+fn canonical_git_working_directory(cwd: &str) -> Result<PathBuf, String> {
+    let candidate = Path::new(cwd);
+    if cwd.trim().is_empty() || !candidate.is_absolute() {
+        return Err("Git working directory must be an absolute path".to_string());
+    }
+    let canonical = candidate.canonicalize().map_err(|error| error.to_string())?;
+    if !canonical.is_dir() {
+        return Err("Git working directory must be a directory".to_string());
+    }
+    Ok(canonical)
+}
+
+fn git_path_is_tracked(repository: &Path, path: &str) -> Result<bool, String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(["ls-files", "--error-unmatch", "--", path])
+        .output()
+        .map_err(|error| error.to_string())?;
+    Ok(output.status.success())
+}
+
+fn validate_git_relative_path(path: &str) -> Result<(), String> {
+    let candidate = Path::new(path);
+    if path.trim().is_empty() || candidate.is_absolute() {
+        return Err("Git file path must be a non-empty relative path".to_string());
+    }
+    if candidate.components().any(|component| !matches!(component, Component::Normal(_))) {
+        return Err("Git file path cannot escape the workspace".to_string());
+    }
+    Ok(())
+}
+
+fn validate_existing_git_file_path(repository: &Path, path: &str) -> Result<PathBuf, String> {
+    validate_git_relative_path(path)?;
+    let resolved = repository.join(path).canonicalize().map_err(|error| error.to_string())?;
+    if !resolved.starts_with(repository) {
+        return Err("Git file path cannot escape the workspace".to_string());
+    }
+    if !resolved.is_file() {
+        return Err("Git file path must point to a file".to_string());
+    }
+    Ok(resolved)
+}
+
+fn validate_workspace_relative_path(path: &str, allow_empty: bool) -> Result<(), String> {
+    let candidate = Path::new(path);
+    if (!allow_empty && path.trim().is_empty()) || candidate.is_absolute() {
+        return Err("Workspace path must be relative".to_string());
+    }
+    if candidate.components().any(|component| !matches!(component, Component::Normal(_))) {
+        if allow_empty && path.trim().is_empty() {
+            return Ok(());
+        }
+        return Err("Workspace path cannot escape the workspace".to_string());
+    }
+    Ok(())
+}
+
+fn resolve_existing_workspace_path(cwd: &str, path: &str) -> Result<PathBuf, String> {
+    validate_workspace_relative_path(path, true)?;
+    let root = Path::new(cwd).canonicalize().map_err(|error| error.to_string())?;
+    let full_path = root.join(path);
+    let resolved = full_path.canonicalize().map_err(|error| error.to_string())?;
+    if !resolved.starts_with(&root) {
+        return Err("Workspace path cannot escape the workspace".to_string());
+    }
+    Ok(resolved)
+}
+
+fn resolve_writable_workspace_path(cwd: &str, path: &str) -> Result<PathBuf, String> {
+    validate_workspace_relative_path(path, false)?;
+    let root = Path::new(cwd).canonicalize().map_err(|error| error.to_string())?;
+    let full_path = root.join(path);
+    if let Ok(metadata) = std::fs::symlink_metadata(&full_path) {
+        let resolved = full_path.canonicalize().map_err(|error| error.to_string())?;
+        if !resolved.starts_with(&root) {
+            return Err("Workspace path cannot escape the workspace".to_string());
+        }
+        return Ok(if metadata.file_type().is_symlink() { resolved } else { full_path });
+    }
+    let parent = full_path
+        .parent()
+        .ok_or_else(|| "Workspace path has no parent".to_string())?;
+    let existing_parent = nearest_existing_ancestor(parent)?;
+    let resolved_parent = existing_parent.canonicalize().map_err(|error| error.to_string())?;
+    if !resolved_parent.starts_with(&root) {
+        return Err("Workspace path cannot escape the workspace".to_string());
+    }
+    Ok(full_path)
+}
+
+fn nearest_existing_ancestor(path: &Path) -> Result<PathBuf, String> {
+    let mut current = path;
+    loop {
+        if current.exists() {
+            return Ok(current.to_path_buf());
+        }
+        current = current
+            .parent()
+            .ok_or_else(|| "Workspace path has no existing parent".to_string())?;
+    }
+}
+
+fn task_worktrees_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?
+        .join("task-worktrees"))
+}
+
+fn ensure_isolated_task_worktree(task_worktrees_root: &Path, cwd: &str) -> Result<(), String> {
+    let root = task_worktrees_root.canonicalize().map_err(|error| error.to_string())?;
+    let workspace = Path::new(cwd).canonicalize().map_err(|error| error.to_string())?;
+    if workspace == root || !workspace.starts_with(&root) {
+        return Err("Git restore is only available for isolated task worktrees".to_string());
+    }
+    Ok(())
+}
+
+fn git_restore_args(paths: &[String]) -> Vec<String> {
+    let mut args = vec![
+        "restore".to_string(),
+        "--source=HEAD".to_string(),
+        "--staged".to_string(),
+        "--worktree".to_string(),
+        "--".to_string(),
+    ];
+    args.extend(paths.iter().cloned());
+    args
+}
+
+fn git_clean_args(dry_run: bool, paths: &[String]) -> Vec<String> {
+    let mut args = vec!["clean".to_string(), "-f".to_string()];
+    if dry_run {
+        args.push("-n".to_string());
+    }
+    args.push("--".to_string());
+    args.extend(paths.iter().cloned());
+    args
+}
+
+fn task_branch_name(task_id: &str) -> String {
+    let normalized = task_id
+        .chars()
+        .map(|character| if character.is_ascii_alphanumeric() { character.to_ascii_lowercase() } else { '-' })
+        .collect::<String>();
+    let normalized = normalized.trim_matches('-');
+    format!("codebench/task-{}", if normalized.is_empty() { "task" } else { normalized })
+}
+
+fn repository_workspace_key(repository: &Path) -> String {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    repository.hash(&mut hasher);
+    format!("{:x}", hasher.finish())
+}
+
 fn git_file_patch_args(path: &str, status: ChangedFileStatus) -> Vec<&str> {
-    if status == ChangedFileStatus::Staged {
-        vec!["diff", "--cached", "--", path]
+    match status {
+        ChangedFileStatus::Staged => vec!["diff", "--cached", "--", path],
+        ChangedFileStatus::Untracked => vec!["diff", "--no-index", "--", "/dev/null", path],
+        ChangedFileStatus::Mixed | ChangedFileStatus::Unstaged => vec!["diff", "--", path],
+    }
+}
+
+fn diff_allowed_statuses(args: &[&str]) -> &'static [i32] {
+    if args.contains(&"--no-index") {
+        &[0, 1]
     } else {
-        vec!["diff", "--", path]
+        &[0]
     }
 }
 
@@ -260,6 +755,8 @@ fn build_git_file_patch_sections<F>(
 where
     F: FnMut(&[&str]) -> Result<String, String>,
 {
+    validate_git_relative_path(path)?;
+
     if status == ChangedFileStatus::Mixed {
         return Ok(vec![
             GitFilePatchSection {
@@ -277,6 +774,15 @@ where
         title: changed_file_status_patch_title(status).to_string(),
         patch: run(&git_file_patch_args(path, status))?,
     }])
+}
+
+fn build_git_file_patch(repository: &Path, path: &str, status: ChangedFileStatus) -> Result<Vec<GitFilePatchSection>, String> {
+    if status == ChangedFileStatus::Untracked {
+        validate_existing_git_file_path(repository, path)?;
+    }
+    build_git_file_patch_sections(path, status, |args| {
+        run_git_with_allowed_statuses(repository, args, diff_allowed_statuses(args))
+    })
 }
 
 fn changed_file_status_patch_title(status: ChangedFileStatus) -> &'static str {
@@ -299,16 +805,46 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
+        .manage(agent_cli::Runs::default())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            std::thread::spawn(move || prune_unused_attachments(&handle));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
+            agent_cli::detect_agent_clis,
+            agent_cli::run_codex_stream,
+            agent_cli::cancel_codex_run,
             load_run_settings,
             save_run_settings,
             load_workspace_state,
             save_workspace_state,
+            append_audit_record,
+            load_audit_records,
+            clear_audit_records,
             load_git_diff_summary,
             load_git_file_patch,
+            create_task_worktree,
+            team_git::team_base, team_git::team_snapshot, team_git::team_patch,
+            team_checks::team_check, team_checks::cancel_team_check, team_checks::team_diff,
+            checkpoint::begin_checkpoint,
+            checkpoint::finish_checkpoint,
+            checkpoint::restore_checkpoint,
+            restore_git_changes,
             list_directory,
             read_file,
-            write_file
+            write_file,
+            save_attachment,
+            list_models,
+            codex_config_model,
+            codex_model_list,
+            notifications::task_notification,
+            bots::bots_root,
+            bots::list_bots,
+            bots::save_bot,
+            bots::delete_bot,
+            bots::read_bot_file,
+            bots::write_bot_file
         ])
         .run(tauri::generate_context!())
         .expect("failed to run tauri app");
@@ -317,6 +853,67 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_list_urls_and_parsing() {
+        assert_eq!(model_list_urls("")[0], "https://api.anthropic.com/v1/models?limit=1000");
+        let urls = model_list_urls("https://api.deepseek.com/anthropic/");
+        assert_eq!(urls[0], "https://api.deepseek.com/anthropic/v1/models?limit=1000");
+        assert!(urls.contains(&"https://api.deepseek.com/models".to_string()));
+        assert_eq!(parse_model_ids(r#"{"data":[{"id":"b"},{"id":"a"},{"id":"a"}]}"#), Some(vec!["a".into(), "b".into()]));
+        assert_eq!(parse_model_ids("{}"), None);
+        assert!(curl_quote("a\nb").is_err());
+        assert_eq!(curl_quote("a\"b").unwrap(), "a\\\"b");
+    }
+
+    #[test]
+    fn attachments_are_written_with_validated_extension() {
+        let dir = std::env::temp_dir().join(format!("am-att-{}", std::process::id()));
+        let path = write_attachment(&dir, "png", b"img").unwrap();
+        assert!(path.ends_with(".png") && std::fs::read(&path).unwrap() == b"img");
+        assert!(write_attachment(&dir, "../x", b"img").is_err());
+        assert!(write_attachment(&dir, "png", b"").is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn prune_removes_only_old_unreferenced_paste_files() {
+        use std::time::{Duration, SystemTime};
+        let dir = std::env::temp_dir().join(format!("am-prune-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["paste-old-unused.png", "paste-old-used.png", "paste-new-unused.png", "notes.txt"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let day = Duration::from_secs(24 * 60 * 60);
+        let referenced = r#"{"chats":[{"contextReferences":["/h/.agentmatrix/attachments/paste-old-used.png"]}]}"#;
+        // Everything is "now"; pretend 31 days have passed for the age check.
+        let future = SystemTime::now() + day * 31;
+        let removed = prune_attachments(&dir, referenced, day * 30, future);
+        assert_eq!(removed, 2);
+        assert!(!dir.join("paste-old-unused.png").exists());
+        assert!(dir.join("paste-old-used.png").exists(), "referenced file must stay");
+        assert!(dir.join("notes.txt").exists(), "non-paste files are never touched");
+        // Not yet 30 days old: kept even when unreferenced.
+        std::fs::write(dir.join("paste-fresh.png"), b"x").unwrap();
+        assert_eq!(prune_attachments(&dir, referenced, day * 30, SystemTime::now()), 0);
+        assert!(dir.join("paste-fresh.png").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn settings_db_moves_to_agentmatrix_home_once() {
+        let base = std::env::temp_dir().join(format!("am-db-{}", std::process::id()));
+        let (root, legacy) = (base.join("home/.agentmatrix"), base.join("legacy"));
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("settings.db"), b"old").unwrap();
+        let path = resolve_settings_db(&root, &legacy).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        std::fs::write(&path, b"new").unwrap();
+        resolve_settings_db(&root, &legacy).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(legacy.join("settings.db").exists());
+        std::fs::remove_dir_all(&base).ok();
+    }
 
     #[test]
     fn parses_git_numstat_output_into_changed_files() {
@@ -376,6 +973,126 @@ mod tests {
             git_file_patch_args("src-tauri/src/lib.rs", ChangedFileStatus::Staged),
             vec!["diff", "--cached", "--", "src-tauri/src/lib.rs"]
         );
+        assert_eq!(
+            git_file_patch_args("notes/new-plan.md", ChangedFileStatus::Untracked),
+            vec!["diff", "--no-index", "--", "/dev/null", "notes/new-plan.md"]
+        );
+    }
+
+    #[test]
+    fn builds_a_safe_branch_name_for_a_task_worktree() {
+        assert_eq!(
+            task_branch_name("task 123/feature"),
+            "codebench/task-task-123-feature"
+        );
+    }
+
+    #[test]
+    fn rejects_git_paths_that_escape_the_workspace() {
+        assert!(validate_git_relative_path("apps/desktop/src/App.tsx").is_ok());
+        assert!(validate_git_relative_path("../outside.txt").is_err());
+        assert!(validate_git_relative_path("/tmp/outside.txt").is_err());
+        assert!(build_git_file_patch_sections(
+            "../outside.txt",
+            ChangedFileStatus::Unstaged,
+            |_| Ok(String::new()),
+        ).is_err());
+    }
+
+    #[test]
+    fn rejects_relative_git_working_directories() {
+        assert!(git_repository_root(".").is_err());
+        assert!(git_repository_root("../outside").is_err());
+        assert!(git_repository_root("").is_err());
+
+        let root = temp_test_dir("git-cwd-file");
+        std::fs::create_dir_all(&root).expect("create root");
+        let file_path = root.join("not-a-directory");
+        std::fs::write(&file_path, "not a directory").expect("write cwd file");
+        assert!(git_repository_root(file_path.to_str().unwrap()).is_err());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rejects_file_editor_paths_that_escape_the_workspace() {
+        let root = temp_test_dir("workspace-paths");
+        std::fs::create_dir_all(root.join("src")).expect("create src");
+        std::fs::write(root.join("src").join("main.ts"), "export {}\n").expect("write file");
+
+        assert!(resolve_existing_workspace_path(root.to_str().unwrap(), "src/main.ts").is_ok());
+        assert!(resolve_existing_workspace_path(root.to_str().unwrap(), "../outside.txt").is_err());
+        assert!(resolve_writable_workspace_path(root.to_str().unwrap(), "src/new.ts").is_ok());
+        assert!(resolve_writable_workspace_path(root.to_str().unwrap(), "../outside.txt").is_err());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_file_editor_symlinks_that_escape_the_workspace() {
+        let root = temp_test_dir("workspace-symlink-root");
+        let outside = temp_test_dir("workspace-symlink-outside");
+        std::fs::create_dir_all(&root).expect("create root");
+        std::fs::create_dir_all(&outside).expect("create outside");
+        std::fs::write(outside.join("secret.txt"), "secret\n").expect("write outside");
+        std::os::unix::fs::symlink(&outside, root.join("outside-link")).expect("create symlink");
+
+        assert!(resolve_existing_workspace_path(root.to_str().unwrap(), "outside-link/secret.txt").is_err());
+        assert!(resolve_writable_workspace_path(root.to_str().unwrap(), "outside-link/new.txt").is_err());
+
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(outside);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_file_editor_final_symlink_files_that_escape_the_workspace() {
+        let root = temp_test_dir("workspace-final-symlink-root");
+        let outside = temp_test_dir("workspace-final-symlink-outside");
+        std::fs::create_dir_all(&root).expect("create root");
+        std::fs::create_dir_all(&outside).expect("create outside");
+        let outside_file = outside.join("secret.txt");
+        std::fs::write(&outside_file, "secret\n").expect("write outside");
+        std::os::unix::fs::symlink(&outside_file, root.join("link.txt")).expect("create symlink");
+
+        assert!(resolve_writable_workspace_path(root.to_str().unwrap(), "link.txt").is_err());
+
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn rejects_restore_outside_task_worktree_root() {
+        let task_root = temp_test_dir("task-worktrees");
+        let shared = temp_test_dir("shared-workspace");
+        let isolated = task_root.join("repo-key").join("task-1");
+        std::fs::create_dir_all(&isolated).expect("create isolated");
+        std::fs::create_dir_all(&shared).expect("create shared");
+
+        assert!(ensure_isolated_task_worktree(&task_root, isolated.to_str().unwrap()).is_ok());
+        assert!(ensure_isolated_task_worktree(&task_root, shared.to_str().unwrap()).is_err());
+
+        let _ = std::fs::remove_dir_all(task_root);
+        let _ = std::fs::remove_dir_all(shared);
+    }
+
+    #[test]
+    fn rejects_missing_untracked_patch_paths_before_no_index_diff() {
+        let root = temp_test_dir("missing-untracked-patch");
+        std::fs::create_dir_all(&root).expect("create root");
+
+        assert!(validate_existing_git_file_path(&root, "missing.txt").is_err());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn restores_tracked_files_in_one_git_invocation() {
+        assert_eq!(
+            git_restore_args(&["apps/desktop/src/App.tsx".to_string(), "README.md".to_string()]),
+            vec!["restore", "--source=HEAD", "--staged", "--worktree", "--", "apps/desktop/src/App.tsx", "README.md"]
+        );
     }
 
     #[test]
@@ -393,4 +1110,45 @@ mod tests {
         assert_eq!(sections[1].title, "已暂存变更");
         assert_eq!(sections[1].patch, "git diff --cached -- apps/desktop/src/App.tsx");
     }
+
+    #[test]
+    fn allows_no_index_diff_status_for_untracked_patch_preview() {
+        assert_eq!(diff_allowed_statuses(&["diff", "--no-index", "--", "/dev/null", "new.txt"]), &[0, 1]);
+        assert_eq!(diff_allowed_statuses(&["diff", "--", "src/lib.rs"]), &[0]);
+    }
+
+    fn temp_test_dir(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "codebench-{}-{}",
+            name,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        path
+    }
+}
+
+fn codex_home() -> Option<std::path::PathBuf> {
+    use std::{env, path::PathBuf};
+    env::var_os("CODEX_HOME").map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")))
+}
+
+#[tauri::command]
+fn codex_config_model() -> Option<String> {
+    let config = std::fs::read_to_string(codex_home()?.join("config.toml")).ok()?.parse::<toml::Table>().ok()?;
+    Some(config.get("model")?.as_str()?.to_owned())
+}
+
+#[tauri::command]
+fn codex_model_list() -> Option<Vec<String>> {
+    let bytes = std::fs::read(codex_home()?.join("models_cache.json")).ok()?;
+    let cache: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    Some(cache.get("models")?.as_array()?.iter()
+        .filter(|m| m["visibility"] == "list")
+        .filter_map(|m| m["slug"].as_str().map(str::to_owned))
+        .collect())
 }

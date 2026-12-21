@@ -1,4 +1,4 @@
-# Codebench Product Plan
+# AgentMatrix Product Plan
 
 Date: 2026-07-05
 

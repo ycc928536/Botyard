@@ -87,6 +87,31 @@ describe("settings store", () => {
     expect(sanitized.modelProfiles[0].apiKey).toBe("");
   });
 
+  it("redacts secret-looking MCP env values before persistence", () => {
+    const sanitized = sanitizeSettingsForStorage({
+      ...defaultSettings,
+      mcpServers: [{
+        id: "mcp-github",
+        name: "GitHub",
+        command: "npx -y @modelcontextprotocol/server-github",
+        env: [
+          "ROOT=/Users/matrixy/project",
+          "GITHUB_TOKEN=ghp_live_secret",
+          "ANTHROPIC_API_KEY=sk-ant-secret",
+          "SESSION=sk-looks-secret"
+        ].join("\n"),
+        enabled: true
+      }]
+    });
+
+    expect(sanitized.mcpServers[0].env).toContain("ROOT=/Users/matrixy/project");
+    expect(sanitized.mcpServers[0].env).toContain("GITHUB_TOKEN=[redacted]");
+    expect(sanitized.mcpServers[0].env).toContain("ANTHROPIC_API_KEY=[redacted]");
+    expect(sanitized.mcpServers[0].env).toContain("SESSION=[redacted]");
+    expect(sanitized.mcpServers[0].env).not.toContain("ghp_live_secret");
+    expect(sanitized.mcpServers[0].env).not.toContain("sk-ant-secret");
+  });
+
   it("loads run settings from the Tauri SQLite command", async () => {
     invokeMock.mockResolvedValue({
       activeModelProfileId: "profile-company",
@@ -170,10 +195,10 @@ describe("settings store", () => {
     expect(settings.modelProfiles[0]).toMatchObject({
       name: "Company Gateway",
       model: "deepseek-v4-pro",
-      apiKey: ""
+      apiKey: "sk-ignored"
     });
     expect(settings.cwd).toBe("/Users/matrixy/project");
-    expect(settings.maxTurns).toBe(defaultSettings.maxTurns);
+    expect(settings.maxTurns).toBe(7);
     expect(settings.appearance).toMatchObject({
       theme: "graphite",
       accentColor: "blue",
@@ -209,16 +234,38 @@ describe("settings store", () => {
     });
   });
 
+  it("hands the raw API key to Tauri so it lands in the keychain", async () => {
+    invokeMock.mockResolvedValue(undefined);
+    const settings = {
+      ...defaultSettings,
+      modelProfiles: [{ ...defaultSettings.modelProfiles[0], apiKey: "sk-secret" }]
+    };
+
+    await persistRunSettings(settings);
+
+    expect(invokeMock).toHaveBeenCalledWith("save_run_settings", { settings });
+  });
+
   it("falls back to localStorage when Tauri commands are unavailable", async () => {
     invokeMock.mockRejectedValue(new Error("not in tauri"));
 
     await persistRunSettings({
       ...defaultSettings,
-      modelProfiles: [{ ...defaultSettings.modelProfiles[0], name: "Fallback", apiKey: "sk-secret" }]
+      modelProfiles: [{ ...defaultSettings.modelProfiles[0], name: "Fallback", apiKey: "sk-secret" }],
+      mcpServers: [{
+        id: "mcp-secure",
+        name: "Secure MCP",
+        command: "npx",
+        env: "ROOT=/Users/matrixy\nAPI_TOKEN=token-secret",
+        enabled: true
+      }]
     });
 
-    expect(localStorage.getItem("codebench.runSettings")).toContain("Fallback");
-    expect(localStorage.getItem("codebench.runSettings")).not.toContain("sk-secret");
+    const persisted = localStorage.getItem("codebench.runSettings") ?? "";
+    expect(persisted).toContain("Fallback");
+    expect(persisted).toContain("API_TOKEN=[redacted]");
+    expect(persisted).not.toContain("sk-secret");
+    expect(persisted).not.toContain("token-secret");
   });
 
   it("uses old localStorage settings when the SQLite store is empty", async () => {
@@ -258,7 +305,7 @@ describe("settings store", () => {
       apiKey: ""
     });
     expect(settings.cwd).toBe("/Users/matrixy/local");
-    expect(settings.maxTurns).toBe(defaultSettings.maxTurns);
+    expect(settings.maxTurns).toBe(5);
     expect(settings.appearance).toMatchObject({
       theme: "light",
       accentColor: "green",

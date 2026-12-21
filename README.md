@@ -1,121 +1,114 @@
-# Codebench
+# AgentMatrix
 
-> 本地桌面工作台，基于 Claude Agent SDK 运行编码智能体（coding agent）。
+> 本地桌面多智能体工作台，支持 Claude Agent SDK 与 Codex CLI 双引擎驱动编码与协作任务。
 
-Codebench 不是 Codex 的克隆，而是借用 Codex 高效的「桌面智能体」工作流，并把产品形态围绕 Claude Code 与 Claude Agent SDK 来设计：
+AgentMatrix 是一个面向真实本地代码库的桌面工作台，将模型配置、权限审批、多 Bot 协作、Git Worktree 隔离开发、长期记忆与代码审阅整合在同一界面中：
 
-- 在真实工作区中运行编码智能体的本地桌面工作台。
-- 对模型、端点、凭证、工具、权限和工作目录提供可见的控制面。
-- 任务 / 运行历史系统，让智能体的工作可检查、可恢复。
-- 面向未来的多智能体工作流：规划、实现、审查可分离。
+- **双执行引擎**：支持在 **Claude Agent SDK** 与本机 **Codex CLI** 之间切换，也可为不同 Bot 独立指定引擎与模型。
+- **多 Bot 群聊与自主协作**：支持自定义角色、系统提示词、独立记忆与技能；支持协调员自动分工、成员 `@` 交接、并行开发、交叉审查以及基于真实 Git Diff 和编译/测试的自动验收。
+- **模型可用性与自动切换**：支持多供应商配置、一键连接检测与故障自动切换（余额不足、限流、认证/模型异常或服务不可达时，在尚未输出或调用工具前自动切至备用配置）。
+- **持续执行与中断恢复**：支持任务中心、任务级检查点快照，以及应用重启、网络中断或模型报错后的断点续做。
+- **代码变更审阅与回滚**：内置双行号彩色 Unified Diff 审阅视图、多文件快速切换、手动刷新、按文件单独撤销与整轮检查点回退。
 
-核心原则：**真实运行时优先**。产品调用 Claude Agent SDK sidecar 执行真实运行，不返回任何模拟（mock）的智能体输出。模型、密钥、端点、工作区、权限模式等凡是会影响执行的因素，都必须可被用户看到并修改。
+核心原则：**真实运行时优先**。所有执行均调用真实 SDK / CLI 运行时与本地 Git 仓库，不返回模拟输出；模型、端点、凭证、工具、权限和工作目录均对用户透明可控。
+
+## 核心功能
+
+- **运行中直接发送与消息队列**
+  - **Claude SDK 单聊**：运行中按 `Enter` 可直接向当前会话注入补充要求，无需中断重来；按 `⌘ / Ctrl + Enter` 或点击「打断并发送」立即切换请求。
+  - **Codex CLI / 群聊**：运行中按 `Enter` 进入待发送队列，支持行内编辑、上移、移除与一键发送。
+- **模型管理与自动降级**
+  - 支持多组模型配置（官方端点或兼容 Anthropic 协议的第三方端点）、推理强度设置与一键「测试连接」。
+  - 可为配置绑定独立备用配置（默认关闭）；仅在主模型尚未输出文本或调用工具前发生服务故障时切换一次，且不跨供应商传递密钥与会话 ID。
+- **多 Bot 独立配置与群聊协作**
+  - 每个 Bot 可独立配置执行引擎（Claude SDK / Codex CLI）、模型配置、操作权限、外部 MCP 工具、上下文限制、预算上限、角色提示词、长期记忆与 Skills。
+  - 群聊支持共享目录或 **Git Worktree 隔离并行开发**，合并前提供 Diff 检查与人工确认，验收失败支持自动返工。
+- **代码变更审阅与回滚**
+  - 变更卡片支持双行号红绿着色 Diff 预览、上下文件切换、折叠与手动刷新。
+  - 独立任务工作树支持 **按文件单独撤销** 以及 **本轮检查点回退**（同时覆盖 Claude SDK 与 Codex CLI 隔离任务），主目录共享模式默认保护未提交改动不被一键覆盖。
+- **任务中心与中断恢复**
+  - 统一查看等待审批、排队、运行和历史任务，支持停止、重试、跳转审批与系统通知。
+  - 单聊与群聊任务异常中断或重启后，可在原会话或任务中心点击「从中断处继续」恢复执行。
+- **长期记忆、Skills 与 MCP**
+  - 自动沉淀用户偏好、项目约定、排错经验与团队决策，支持按项目隔离、去重、复核提醒及批量管理。
+  - 内置 MCP 服务器管理、连接检测与按 Bot 独立授权；支持浏览和启用本地 Skills。
+- **全文搜索、分支与上下文管理**
+  - 侧栏支持全文搜索消息、工具记录、代码、附件与变更路径，并可从任意消息创建分支。
+  - 输入框旁实时展示上下文用量，支持压缩与清空；项目级约定可直接写入根目录 `CLAUDE.md`。
 
 ## 技术架构
 
 ```text
-React 桌面 UI
-  -> AgentClient
-  -> Tauri shell 命令桥
-  -> TypeScript sidecar
-  -> Claude Agent SDK query()
-  -> 归一化 NDJSON 事件
-  -> React 运行态
+React 桌面 UI (apps/desktop)
+  -> AgentClient / CodexClient
+  -> Tauri 命令桥 (src-tauri)
+  -> TypeScript Sidecar (apps/agent-sidecar) / 本地 Codex CLI
+  -> Claude Agent SDK query() / codex exec
+  -> 归一化 NDJSON 事件流
+  -> React 运行态与 SQLite / 系统钥匙串持久化
 ```
 
-仓库是一个 pnpm 单体仓库（monorepo）：
+仓库采用 pnpm monorepo 结构：
 
 | 路径 | 说明 |
 |------|------|
 | `apps/desktop` | React + Vite 前端（Tauri WebView） |
-| `apps/agent-sidecar` | TypeScript sidecar，封装 Claude Agent SDK |
-| `packages/protocol` | 前后端共享协议类型 |
-| `src-tauri` | Tauri（Rust）壳层，打包与原生能力 |
+| `apps/agent-sidecar` | TypeScript sidecar，封装 Claude Agent SDK 与内置 MCP 工具 |
+| `packages/protocol` | 前后端与 sidecar 共享协议及记忆检索工具 |
+| `src-tauri` | Tauri 2（Rust）壳层，负责原生文件系统、Git/Worktree、检查点、SQLite 存储与钥匙串集成 |
 
 ## 环境要求
 
-- **Node.js** ≥ 20（使用 pnpm 包管理，`packageManager` 已锁定 `pnpm@11.7.0`）
-- **Rust** 工具链（稳定版，含 `cargo`、`rustc`）
-- **Tauri 2 系统依赖**：参见 [Tauri 2 前置要求](https://v2.tauri.app/start/prerequisites/)（macOS 需 Command Line Tools）
-- **Claude Agent SDK** 凭证：`ANTHROPIC_API_KEY` 与可选的 `ANTHROPIC_BASE_URL`
+- **Node.js** ≥ 20（使用 pnpm，`packageManager` 锁定 `pnpm@11.7.0`）
+- **Rust** 稳定版工具链（含 `cargo`、`rustc`）
+- **Tauri 2 系统依赖**：参见 [Tauri 2 前置要求](https://v2.tauri.app/start/prerequisites/)（macOS 需安装 Xcode Command Line Tools）
+- **运行时凭证**：
+  - Claude Agent SDK：在应用内模型配置中填写 API Key（桌面端存入系统钥匙串）或使用本机 Claude 登录态
+  - Codex CLI（可选）：本机安装 `codex` 并执行 `codex login`
 
-## 安装依赖
+## 安装与运行
 
 ```bash
+# 安装依赖
 pnpm install
-```
 
-## 开发与构建
-
-### 启动开发模式（带热重载）
-
-```bash
+# 启动开发模式（热重载）
 pnpm dev
-```
 
-等价于 `tauri dev`：先构建前端 dev server，再启动 Rust 壳层并打开窗口。
-
-### 仅构建前端（desktop app）
-
-```bash
+# 仅构建前端
 pnpm --filter @app/desktop build
-```
 
-### 仅构建 sidecar
-
-```bash
+# 仅构建 sidecar
 pnpm --filter @app/agent-sidecar build
-```
 
-### 生产构建（打包为桌面应用）
-
-```bash
+# 生产构建并打包桌面应用（产物位于 src-tauri/target/release/bundle/）
 pnpm build
+
+# macOS 本地签名打包（不在仓库中硬编码个人证书，按需通过环境变量指定）
+APPLE_SIGNING_IDENTITY="Apple Development: <你的开发者名称> (<Team ID>)" pnpm build
 ```
 
-等价于 `pnpm -r build && tauri build`，会依次：
+> 提示：可通过 `security find-identity -v -p codesigning` 查看本机可用的 macOS 代码签名证书名称。如无需签名，直接运行 `pnpm build` 即可。
 
-1. 递归构建所有 workspace 包（`desktop`、`agent-sidecar`、`protocol`）；
-2. 由 Tauri 打包为原生应用（默认 macOS `.app`）。
-
-构建产物位于 `src-tauri/target/release/bundle/`。
-
-## 测试、类型检查与 Lint
+## 测试与类型检查
 
 ```bash
-# 运行全部测试
+# 运行全部 JS/TS 测试（Vitest）
 pnpm test
 
-# 类型检查（递归）
+# 递归类型检查
 pnpm typecheck
 
-# Lint（递归）
-pnpm lint
+# 运行 Rust 单元测试
+cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-> 说明：当前 `typecheck` / `lint` 主要通过 `tsc --noEmit` 实现；测试使用 Vitest。
+## 安全与数据存储
 
-## 配置运行时
-
-运行后，在设置抽屉中可配置（均为运行时设置，密钥默认仅驻留内存，不写入磁盘）：
-
-- API Key（`ANTHROPIC_API_KEY`）
-- Base URL（`ANTHROPIC_BASE_URL`）
-- 模型选择器 + 自定义模型 ID + 回退模型
-- 工作目录（cwd）
-- 最大轮数（max turns）
-- 权限模式（permission mode）
-- 允许 / 禁止的工具
-
-## 目录与文档
-
-| 文档 | 说明 |
-|------|------|
-| `docs/product-plan.md` | 产品定位、能力基线、功能地图与交付阶段 |
-| `docs/codex-tool-analysis.md` | 与 Cursor / Windsurf / Codex CLI 等的对比分析 |
+- **密钥隔离**：模型 API Key 在桌面端通过系统钥匙串保存，不会写入本地 SQLite 设置数据库；MCP 环境变量中的敏感字段在持久化时自动脱敏。
+- **工作区保护**：破坏性 Git 回退与检查点恢复仅允许作用于受管独立任务工作树，防止误删用户主工作目录中的未提交改动。
 
 ## 备注
 
+- `productName` / 窗口标题：`AgentMatrix`
 - `identifier`：`dev.matrixy.codebench`
-- `productName` / 窗口标题：`Codebench`
-- 存储键前缀：`codebench.runSettings`、`codebench.workspaceState`

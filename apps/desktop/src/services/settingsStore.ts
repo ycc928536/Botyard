@@ -1,7 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { AppearanceSettings, McpServerConfig, ModelProfile, RunSettings } from "../types/app";
+import { isSecretKeyName, isSecretValue } from "../utils/redaction";
 
 const RUN_SETTINGS_STORAGE_KEY = "codebench.runSettings";
+export const REDACTED_ENV_VALUE = "[redacted]";
 
 export function sanitizeSettingsForStorage(settings: RunSettings): RunSettings {
   return {
@@ -9,8 +11,30 @@ export function sanitizeSettingsForStorage(settings: RunSettings): RunSettings {
     modelProfiles: settings.modelProfiles.map((profile) => ({
       ...profile,
       apiKey: ""
+    })),
+    mcpServers: settings.mcpServers.map((server) => ({
+      ...server,
+      env: sanitizeMcpEnvForStorage(server.env)
     }))
   };
+}
+
+export function sanitizeMcpEnvForStorage(envText: string): string {
+  return envText
+    .split(/\r?\n/)
+    .map((line) => {
+      const separatorIndex = line.indexOf("=");
+      if (separatorIndex <= 0) return line;
+      const key = line.slice(0, separatorIndex).trim();
+      const value = line.slice(separatorIndex + 1);
+      if (!key || !isSecretMcpEnv(key, value)) return line;
+      return `${key}=${REDACTED_ENV_VALUE}`;
+    })
+    .join("\n");
+}
+
+function isSecretMcpEnv(key: string, value: string): boolean {
+  return isSecretKeyName(key) || isSecretValue(value);
 }
 
 export function normalizeRunSettings(parsed: Partial<RunSettings>, defaults: RunSettings): RunSettings {
@@ -19,9 +43,10 @@ export function normalizeRunSettings(parsed: Partial<RunSettings>, defaults: Run
       id: typeof profile.id === "string" ? profile.id : `profile-${Date.now()}`,
       name: typeof profile.name === "string" ? profile.name : "",
       model: typeof profile.model === "string" ? profile.model : "",
+      ...(typeof profile.failoverId==="string" && profile.failoverId && profile.failoverId!==profile.id ? {failoverId:profile.failoverId} : {}),
       fallbackModel: typeof profile.fallbackModel === "string" ? profile.fallbackModel : "",
       baseUrl: typeof profile.baseUrl === "string" ? profile.baseUrl : "",
-      apiKey: ""
+      apiKey: typeof profile.apiKey === "string" ? profile.apiKey : ""
     }))
     : defaults.modelProfiles;
   const activeModelProfileId =
@@ -47,7 +72,7 @@ export function normalizeRunSettings(parsed: Partial<RunSettings>, defaults: Run
     appearance,
     mcpServers,
     cwd: typeof parsed.cwd === "string" ? parsed.cwd : defaults.cwd,
-    maxTurns: defaults.maxTurns,
+    maxTurns: normalizeMaxTurns(parsed.maxTurns, defaults.maxTurns),
     permissionMode: typeof parsed.permissionMode === "string" ? parsed.permissionMode : defaults.permissionMode,
     allowedTools: typeof parsed.allowedTools === "string" ? parsed.allowedTools : defaults.allowedTools,
     disallowedTools: typeof parsed.disallowedTools === "string" ? parsed.disallowedTools : defaults.disallowedTools,
@@ -92,6 +117,15 @@ export function normalizeRunSettings(parsed: Partial<RunSettings>, defaults: Run
   };
 }
 
+function normalizeMaxTurns(value: unknown, fallback: number): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
 function stringSetting(value: unknown, fallback: string): string {
   return typeof value === "string" ? value : fallback;
 }
@@ -112,10 +146,15 @@ function normalizeAppearanceSettings(value: Partial<AppearanceSettings> | undefi
 function isTheme(value: unknown): value is AppearanceSettings["theme"] {
   return value === "system" ||
     value === "light" ||
+    value === "warm" ||
+    value === "rose-light" ||
+    value === "sage" ||
     value === "dark" ||
     value === "graphite" ||
     value === "midnight" ||
-    value === "warm" ||
+    value === "nord" ||
+    value === "forest" ||
+    value === "plum" ||
     value === "contrast";
 }
 
@@ -124,7 +163,9 @@ export function loadRunSettingsFallback(defaults: RunSettings): RunSettings {
 
   try {
     const rawSettings = window.localStorage.getItem(RUN_SETTINGS_STORAGE_KEY);
-    return rawSettings ? normalizeRunSettings(JSON.parse(rawSettings) as Partial<RunSettings>, defaults) : defaults;
+    if (!rawSettings) return defaults;
+    // localStorage 不是密钥的存放处：旧版本遗留的明文 Key 一律丢弃。
+    return sanitizeSettingsForStorage(normalizeRunSettings(JSON.parse(rawSettings) as Partial<RunSettings>, defaults));
   } catch {
     return defaults;
   }
@@ -143,8 +184,10 @@ export async function persistRunSettings(settings: RunSettings): Promise<void> {
   const sanitizedSettings = sanitizeSettingsForStorage(settings);
 
   try {
-    await invoke("save_run_settings", { settings: sanitizedSettings });
-  } catch {
+    // 原始设置交给 Rust：API 密钥写入系统钥匙串，数据库里只留空值。
+    await invoke("save_run_settings", { settings });
+  } catch (error) {
+    console.error("保存运行设置失败，已回退到本地存储:", error);
     if (typeof window === "undefined") return;
     window.localStorage.setItem(RUN_SETTINGS_STORAGE_KEY, JSON.stringify(sanitizedSettings));
   }

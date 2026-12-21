@@ -108,9 +108,16 @@ src-tauri/icons/generated/
 .ollama/
 .lmstudio/
 .workbuddy/
+.codegraph/
 ai-cache/
 .ai-cache/
 .ai/
+
+# AI 规划 / 设计文档（仅本地保留，不提交）
+docs/superpowers/
+docs/bot-optimization-plan.md
+docs/github-intro.md
+docs/product-overview.md
 
 # 向量库 / 嵌入存储（本地）
 .chroma/

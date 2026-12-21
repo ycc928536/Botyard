@@ -1,22 +1,42 @@
+export * from "./botItems.js";
+export * from "./botMemory.js";
+export * from "./memorySearch.js";
 export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
+
+/** Canonical set of permission modes shared across the desktop UI and the sidecar. */
+export type PermissionMode =
+  | "default"
+  | "acceptEdits"
+  | "plan"
+  | "dontAsk"
+  | "auto"
+  | "bypassPermissions";
 
 export type ClaudeTurnRequest = {
   id?: string;
   prompt: string;
   cwd?: string;
+  /** Absolute path of the active Bot's home directory; enables the bot_memory and bot_item tools. */
+  botHome?: string;
+  /** Original project scope when cwd is an isolated task worktree. */
+  botProject?: string;
   sessionId?: string;
   model?: string;
   fallbackModel?: string;
+  /** Surface initial provider failures before SDK backoff for probes and explicit failover. */
+  fastFail?: boolean;
   baseUrl?: string;
   apiKey?: string;
   maxTurns?: number;
   allowedTools?: string[];
   disallowedTools?: string[];
-  permissionMode?: string;
+  permissionMode?: PermissionMode;
   systemPrompt?: string;
   mcpServers?: Record<string, ClaudeMcpServerConfig>;
   additionalDirectories?: string[];
+  /** "isolated" asks a CLI-backed runtime to work in its own worktree. */
+  workspaceMode?: "shared" | "isolated";
   tools?: JsonValue;
   toolAliases?: Record<string, string>;
   agent?: string;
@@ -98,7 +118,10 @@ export type ClaudeToolStopEvent = {
   isError?: boolean;
 };
 
+export type ContextUsage = { totalTokens: number; maxTokens: number; model: string };
+
 export type ClaudeResultEvent = {
+  contextUsage?: ContextUsage;
   type: "result";
   sessionId?: string;
   subtype: string;
@@ -150,3 +173,243 @@ export type ClaudeAgentEvent =
   | ClaudeErrorEvent
   | ClaudeApprovalRequestEvent
   | ClaudeSdkMessageEvent;
+
+export type RunControlAction =
+  | "interrupt"
+  | "set_permission_mode"
+  | "set_model"
+  | "set_max_thinking_tokens"
+  | "rewind_preview"
+  | "rewind_apply"
+  | "inspect";
+
+/** JSON-safe summary returned by a checkpoint rewind preview. */
+export type CheckpointPreview = {
+  canRewind: boolean;
+  filesChanged: string[];
+  reason?: string;
+  details?: JsonValue;
+};
+
+/** JSON-safe diagnostics gathered from a sidecar Query. */
+export type SidecarDiagnostics = {
+  initializationResult?: JsonValue;
+  supportedModels?: JsonValue;
+  supportedCommands?: JsonValue;
+  mcpServerStatus?: JsonValue;
+  accountInfo?: JsonValue;
+};
+
+/** Request configuration required to inspect when no run is currently active. */
+export type InspectControlPayload = {
+  request: ClaudeTurnRequest;
+};
+
+export type SidecarCommand =
+  | { type: "start"; runId: string; request: ClaudeTurnRequest; userMessageId: string }
+  | { type: "prompt"; runId: string; prompt: string; userMessageId: string }
+  | {
+    type: "control";
+    runId: string;
+    requestId: string;
+    action: RunControlAction;
+    payload?: JsonValue | InspectControlPayload;
+  }
+  | ({ type: "approval_decision"; runId: string } & ClaudeApprovalDecision)
+  | { type: "shutdown" };
+
+export type SidecarEnvelope =
+  | { type: "event"; runId: string; event: ClaudeAgentEvent }
+  | { type: "control_result"; runId: string; requestId: string; action: RunControlAction; result?: JsonValue }
+  | { type: "control_error"; runId: string; requestId: string; action: RunControlAction; message: string };
+
+const runControlActions = new Set<RunControlAction>([
+  "interrupt",
+  "set_permission_mode",
+  "set_model",
+  "set_max_thinking_tokens",
+  "rewind_preview",
+  "rewind_apply",
+  "inspect",
+]);
+
+const permissionModes = new Set<PermissionMode>([
+  "default",
+  "acceptEdits",
+  "plan",
+  "dontAsk",
+  "auto",
+  "bypassPermissions",
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function isJsonValue(value: unknown, ancestors = new Set<object>()): value is JsonValue {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) {
+    if (ancestors.has(value)) return false;
+    ancestors.add(value);
+    const isJson = value.every((item) => isJsonValue(item, ancestors));
+    ancestors.delete(value);
+    return isJson;
+  }
+  if (!isRecord(value) || ancestors.has(value)) return false;
+
+  ancestors.add(value);
+  const isJson = Object.values(value).every((item) => isJsonValue(item, ancestors));
+  ancestors.delete(value);
+  return isJson;
+}
+
+function hasString(value: Record<string, unknown>, field: string): boolean {
+  return typeof value[field] === "string";
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return isRecord(value) && Object.values(value).every((item) => typeof item === "string");
+}
+
+function isJsonRecord(value: unknown): value is Record<string, JsonValue> {
+  return isRecord(value) && isJsonValue(value);
+}
+
+function isMcpServerConfig(value: unknown): value is ClaudeMcpServerConfig {
+  return isRecord(value)
+    && value.type === "stdio"
+    && typeof value.command === "string"
+    && (!("args" in value) || isStringArray(value.args))
+    && (!("env" in value) || isStringRecord(value.env));
+}
+
+function isMcpServerConfigRecord(value: unknown): value is Record<string, ClaudeMcpServerConfig> {
+  return isRecord(value) && Object.values(value).every(isMcpServerConfig);
+}
+
+function hasOptionalFields(
+  value: Record<string, unknown>,
+  validators: Record<string, (field: unknown) => boolean>,
+): boolean {
+  return Object.entries(validators).every(([field, validate]) => !(field in value) || validate(value[field]));
+}
+
+export function isClaudeTurnRequest(value: unknown): value is ClaudeTurnRequest {
+  if (!isRecord(value) || typeof value.prompt !== "string" || !isJsonValue(value)) return false;
+
+  return hasOptionalFields(value, {
+    id: hasStringValue,
+    cwd: hasStringValue,
+    botHome: hasStringValue,
+    botProject: hasStringValue,
+    sessionId: hasStringValue,
+    model: hasStringValue,
+    fallbackModel: hasStringValue,
+    fastFail: isBoolean,
+    baseUrl: hasStringValue,
+    apiKey: hasStringValue,
+    maxTurns: isFiniteNumber,
+    allowedTools: isStringArray,
+    disallowedTools: isStringArray,
+    permissionMode: (field) => typeof field === "string" && permissionModes.has(field as PermissionMode),
+    systemPrompt: hasStringValue,
+    mcpServers: isMcpServerConfigRecord,
+    additionalDirectories: isStringArray,
+    workspaceMode: (field) => field === "shared" || field === "isolated",
+    tools: isJsonValue,
+    toolAliases: isStringRecord,
+    agent: hasStringValue,
+    agents: isJsonRecord,
+    forwardSubagentText: isBoolean,
+    agentProgressSummaries: isBoolean,
+    continue: isBoolean,
+    forkSession: isBoolean,
+    resumeSessionAt: hasStringValue,
+    persistSession: isBoolean,
+    enableFileCheckpointing: isBoolean,
+    sandbox: isJsonValue,
+    thinking: isJsonValue,
+    effort: (field) => typeof field === "string" || isFiniteNumber(field),
+    maxThinkingTokens: isFiniteNumber,
+    maxBudgetUsd: isFiniteNumber,
+    taskBudget: (field) => isRecord(field) && isFiniteNumber(field.total),
+    plugins: (field) => Array.isArray(field) && field.every((item) => isJsonValue(item)),
+    skills: (field) => field === "all" || isStringArray(field),
+    settings: isJsonValue,
+    managedSettings: isJsonValue,
+    settingSources: isStringArray,
+    promptSuggestions: isBoolean,
+    includeHookEvents: isBoolean,
+    debug: isBoolean,
+    debugFile: hasStringValue,
+    extraArgs: (field) => isRecord(field) && Object.values(field).every((item) => item === null || typeof item === "string"),
+    betas: isStringArray,
+    pathToClaudeCodeExecutable: hasStringValue,
+    executable: hasStringValue,
+    executableArgs: isStringArray,
+    outputFormat: isJsonValue,
+    toolConfig: isJsonValue,
+    permissionPromptToolName: hasStringValue,
+    planModeInstructions: hasStringValue,
+    allowDangerouslySkipPermissions: isBoolean,
+    sdkOptions: isJsonRecord,
+  });
+}
+
+export function isInspectControlPayload(value: unknown): value is InspectControlPayload {
+  return isRecord(value)
+    && Object.keys(value).every((key) => key === "request")
+    && "request" in value
+    && isClaudeTurnRequest(value.request);
+}
+
+function hasStringValue(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+function isBoolean(value: unknown): value is boolean {
+  return typeof value === "boolean";
+}
+
+export function isSidecarCommand(value: unknown): value is SidecarCommand {
+  if (!isRecord(value) || typeof value.type !== "string") return false;
+
+  switch (value.type) {
+    case "start":
+      return hasString(value, "runId")
+        && hasString(value, "userMessageId")
+        && isClaudeTurnRequest(value.request);
+    case "prompt":
+      return hasString(value, "runId")
+        && hasString(value, "prompt")
+        && hasString(value, "userMessageId");
+    case "control":
+      return hasString(value, "runId")
+        && hasString(value, "requestId")
+        && typeof value.action === "string"
+        && runControlActions.has(value.action as RunControlAction)
+        && (!("payload" in value)
+          || (value.action === "inspect"
+            ? isInspectControlPayload(value.payload)
+            : isJsonValue(value.payload)));
+    case "approval_decision":
+      return hasString(value, "runId")
+        && hasString(value, "approvalId")
+        && (value.behavior === "allow" || value.behavior === "deny");
+    case "shutdown":
+      return true;
+    default:
+      return false;
+  }
+}

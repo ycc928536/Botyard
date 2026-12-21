@@ -133,7 +133,7 @@ export async function probeMcpServer(input: {
         params: {
           protocolVersion: "2024-11-05",
           capabilities: {},
-          clientInfo: { name: "codebench", version: "0.1.0" }
+          clientInfo: { name: "agentmatrix", version: "0.1.0" }
         }
       }));
     }).catch((error: unknown) => {

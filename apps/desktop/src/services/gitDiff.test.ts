@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { loadGitDiffSummary, loadGitFilePatch } from "./gitDiff";
+import { createTaskWorktree, loadGitDiffSummary, loadGitFilePatch, restoreGitChanges } from "./gitDiff";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 
@@ -49,6 +49,36 @@ describe("git diff service", () => {
       cwd: "/Users/matrixy/project",
       path: "apps/desktop/src/App.tsx",
       status: "mixed"
+    });
+  });
+
+  it("creates an isolated task worktree through Tauri", async () => {
+    invokeMock.mockResolvedValue({
+      cwd: "/tmp/codebench/worktrees/task-123",
+      branch: "codebench/task-123"
+    });
+
+    await expect(createTaskWorktree("/Users/matrixy/project", "task-123")).resolves.toEqual({
+      cwd: "/tmp/codebench/worktrees/task-123",
+      branch: "codebench/task-123"
+    });
+    expect(invokeMock).toHaveBeenCalledWith("create_task_worktree", {
+      cwd: "/Users/matrixy/project",
+      taskId: "task-123"
+    });
+  });
+
+  it("restores selected tracked and untracked files through Tauri", async () => {
+    invokeMock.mockResolvedValue(undefined);
+    const files = [
+      { path: "apps/desktop/src/App.tsx", plus: 12, minus: 4, status: "mixed" as const },
+      { path: "notes/draft.md", plus: 0, minus: 0, status: "untracked" as const }
+    ];
+
+    await expect(restoreGitChanges("/Users/matrixy/project", files)).resolves.toBeUndefined();
+    expect(invokeMock).toHaveBeenCalledWith("restore_git_changes", {
+      cwd: "/Users/matrixy/project",
+      files
     });
   });
 });

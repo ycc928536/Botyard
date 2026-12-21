@@ -1,0 +1,68 @@
+.thread-topbar .thread-topbar-right button.activity-trigger {
+  display:inline-flex; align-items:center; gap:6px; padding:5px 9px; flex:none;
+  background:var(--surface-muted); border:1px solid transparent; border-radius:9px;
+  font-size:12px; font-weight:550; color:var(--text-secondary); white-space:nowrap; cursor:pointer;
+}
+.thread-topbar .activity-trigger b { font-weight:600; font-variant-numeric:tabular-nums; color:var(--accent-color); }
+.thread-topbar .thread-topbar-right button.activity-trigger:is(:hover,[aria-expanded=true]) { background:var(--accent-soft); color:var(--accent-color); }
+.thread-topbar[data-status=running] .activity-trigger svg:first-child { color:var(--accent-color); }
+.activity-panel { padding-top:14px; }
+.activity-section h4,.activity-line { display:flex; align-items:center; gap:8px; }
+.activity-meter { font-size:12px; color:var(--text-secondary); display:grid; gap:6px; padding:0 16px 14px; }
+.activity-meter progress { border:none; appearance:none; height:5px; width:100%; accent-color:var(--accent-color); border-radius:8px; overflow:hidden; }
+.activity-meter progress::-webkit-progress-bar { background:var(--surface-muted); }
+.activity-meter progress::-webkit-progress-value { background:var(--accent-color); }
+.activity-scroll { min-height:0; overflow:auto; overscroll-behavior:contain; }
+.activity-scroll p { padding:5px 16px 14px; margin:0; color:var(--text-secondary); }
+.activity-section { border-top:1px solid var(--border-color); padding:10px 8px; }
+.activity-section h4 { margin:0 8px 4px; font-size:12px; color:var(--text-secondary); }
+.activity-section h4 span { font-weight:400; }
+.activity-line { padding:8px; border-radius:9px; list-style:none; }
+summary.activity-line { cursor:pointer; }
+summary.activity-line::-webkit-details-marker { display:none; }
+summary.activity-line:hover { background:var(--surface-muted); }
+.activity-icon { flex:none; width:14px; height:14px; border-radius:50%; display:grid; place-items:center; border:1.5px solid var(--border-strong); }
+.activity-copy { flex:1; min-width:0; overflow-wrap:anywhere; }
+.activity-line small { display:block; font-size:11px; color:var(--text-secondary); margin-top:2px; }
+.activity-phase { text-align:right; color:var(--text-secondary); font-size:12px; font-variant-numeric:tabular-nums; }
+[data-phase=running] .activity-icon { border:2px solid var(--accent-color); background:var(--accent-color); box-shadow:inset 0 0 0 2px var(--surface-bg); }
+[data-phase=running] .activity-phase { color:var(--accent-color); }
+[data-phase=done] .activity-icon { background:#168460; border-color:#168460; color:white; }
+[data-phase=error] .activity-phase { color:var(--danger,#cb414b); }
+.activity-panel pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:0 8px 6px 30px; padding:8px; font:12px/1.5 ui-monospace,monospace; color:var(--text-secondary); background:var(--surface-muted); border-radius:7px; }
+.activity-section details:not([open]) pre { display:none; }
+summary.activity-line .activity-copy::before { content:"›"; float:right; margin:0 4px; color:var(--text-secondary); }
+details[open] summary.activity-line .activity-copy::before { transform:rotate(90deg); }
+@media(max-width:900px) { .activity-trigger span:not(.bot-badge),.activity-trigger svg:last-child { display:none; } }
+.activity-needs { flex:none; width:7px; height:7px; border-radius:50%; background:var(--accent-color); box-shadow:0 0 0 2px var(--accent-soft); }
+.activity-empty { display:grid; justify-items:center; gap:6px; padding:36px 24px; text-align:center; color:var(--text-secondary); }
+.activity-empty svg { opacity:.6; }
+.activity-empty strong { font-size:13px; font-weight:600; color:var(--text-primary); }
+.activity-empty span { font-size:12px; }
+.activity-menu { position:relative; flex:none; }
+.activity-popover {
+  position:absolute; right:0; top:calc(100% + 8px); z-index:60; width:min(368px,82vw); max-height:min(70vh,520px);
+  display:flex; flex-direction:column; overflow:hidden; background:var(--surface-bg); color:var(--text-primary);
+  border:1px solid var(--border-color); border-radius:14px; box-shadow:var(--shadow-modal, var(--shadow-lg)); font-size:13px; line-height:1.5;
+  animation: menu-in var(--transition, 160ms) var(--ease-out, ease-out) both;
+}
+.activity-popover h2 { margin:0; padding:12px 16px; font-size:13.5px; font-weight:600; border-bottom:1px solid var(--border-color); }
+.activity-popover .activity-panel { overflow:auto; min-height:0; padding-bottom:8px; }
+/* The topbar blur makes its own stacking context; lift it while the popover is open so transcript layers (reply actions etc.) cannot paint over it. */
+.thread-topbar:has(.activity-popover) { position:relative; z-index:50; }
+
+.team-board { border-top:1px solid var(--border-color); padding-top:12px; }
+.team-board-head,.team-board-filters { display:flex; align-items:center; gap:5px; margin:0 14px 8px; }
+.team-board-head { justify-content:space-between; }
+.team-board-head select { max-width:60%; border:1px solid var(--border-color); border-radius:7px; background:var(--surface-bg); color:var(--text-secondary); padding:4px 6px; font:inherit; font-size:12px; }
+.team-board-filters { flex-wrap:wrap; }
+.team-board-filters button { font:inherit; font-size:11px; border:0; padding:4px 7px; border-radius:6px; background:var(--surface-muted); color:var(--text-secondary); cursor:pointer; }
+.team-board-filters button:is(:hover,[aria-pressed=true]) { color:var(--accent-color); background:var(--accent-soft); }
+.team-board .activity-section { border:0; padding-top:0; }
+.team-board .activity-section h4 { display:none; }
+.team-board .activity-line { align-items:flex-start; }
+.team-board .activity-icon { margin-top:3px; }
+.team-board .activity-phase { flex:none; }
+.team-board [data-phase=error] .activity-icon { border-color:var(--danger); }
+.team-board details[open] { background:var(--surface-muted); border-radius:9px; padding-bottom:2px; }
+.team-board pre { font:inherit; font-size:12px; max-height:240px; overflow:auto; }

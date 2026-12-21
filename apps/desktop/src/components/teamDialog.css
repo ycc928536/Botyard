@@ -1,0 +1,695 @@
+/* ============================================================
+ * Trigger Buttons (Topbar & Sidebar)
+ * ============================================================ */
+
+.title-cluster .team-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px;
+  height: 32px;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+  background: var(--surface-muted);
+  border-radius: var(--radius-md);
+}
+
+.title-cluster .team-trigger[data-active="true"],
+.title-cluster .team-trigger:hover {
+  color: var(--accent-color);
+  border-color: currentColor;
+}
+
+.team-trigger[data-create="true"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  border-radius: 6px;
+  padding: 4px 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.team-trigger[data-create="true"]:hover {
+  color: var(--accent-color);
+  background: var(--surface-hover);
+}
+
+.team-trigger[data-create="true"]:disabled {
+  opacity: 0.5;
+}
+
+/* ============================================================
+ * Modal Shell
+ * ============================================================ */
+
+dialog.team-dialog {
+  width: min(580px, calc(100vw - 32px));
+  max-height: min(88vh, 840px);
+  padding: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 16px;
+  box-shadow: var(--shadow-modal, var(--shadow-xl));
+  white-space: normal;
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: left;
+}
+
+dialog.team-dialog[open] {
+  animation: dialog-in var(--transition-slow, 220ms) var(--ease-out, ease-out) both;
+}
+
+dialog.team-dialog::backdrop {
+  background: var(--overlay, rgba(15, 23, 42, 0.36));
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+dialog.team-dialog .team-dialog-form {
+  display: flex;
+  flex-direction: column;
+  max-height: min(88vh, 840px);
+  min-height: 0;
+}
+
+/* ============================================================
+ * Header
+ * ============================================================ */
+
+dialog.team-dialog .team-dialog-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 13px;
+  padding: 18px 22px 15px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--surface-bg);
+  flex-shrink: 0;
+}
+
+dialog.team-dialog .team-dialog-badge {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border-color);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+dialog.team-dialog .team-header-avatar {
+  position: relative;
+  display: block;
+  width: 28px;
+  height: 28px;
+}
+
+dialog.team-dialog .team-header-avatar .group-avatar-item {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1.5px solid var(--surface-bg);
+  font-size: 8.5px;
+  font-weight: 600;
+  line-height: 1;
+  overflow: hidden;
+}
+
+dialog.team-dialog .team-header-avatar[data-count="1"] .group-avatar-item {
+  inset: 2px;
+  width: 24px;
+  height: 24px;
+  font-size: 11px;
+}
+
+dialog.team-dialog .team-header-avatar .group-avatar-item:nth-child(1) { top: 0; left: 0; }
+dialog.team-dialog .team-header-avatar .group-avatar-item:nth-child(2) { top: 0; right: 0; }
+dialog.team-dialog .team-header-avatar .group-avatar-item:nth-child(3) { bottom: 0; left: 6px; }
+dialog.team-dialog .team-header-avatar[data-count="2"] .group-avatar-item:nth-child(1),
+dialog.team-dialog .team-header-avatar[data-count="2"] .group-avatar-item:nth-child(2) { top: 6px; }
+
+dialog.team-dialog .team-dialog-heading {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+dialog.team-dialog .team-dialog-heading h2 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+dialog.team-dialog .team-dialog-heading p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+dialog.team-dialog .team-dialog-close {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+dialog.team-dialog .team-dialog-close:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+/* ============================================================
+ * Scrollable Body & Sections
+ * ============================================================ */
+
+dialog.team-dialog .team-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+  padding: 18px 22px 20px;
+  display: grid;
+  gap: 18px;
+}
+
+dialog.team-dialog .team-section {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+dialog.team-dialog .team-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+dialog.team-dialog .team-section-title,
+dialog.team-dialog .team-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+dialog.team-dialog .team-section-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+dialog.team-dialog .team-count-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-color);
+  background: var(--accent-soft);
+}
+
+/* ============================================================
+ * Inputs, Custom Selects & Textareas
+ * ============================================================ */
+
+dialog.team-dialog .team-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: end;
+}
+
+dialog.team-dialog .team-mode-row[data-single="true"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+dialog.team-dialog .team-context-fields {
+  display: grid;
+  gap: 14px;
+}
+
+dialog.team-dialog .team-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+dialog.team-dialog .team-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+dialog.team-dialog .team-field-head small {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+dialog.team-dialog .team-select-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+dialog.team-dialog .team-select-chevron {
+  position: absolute;
+  right: 10px;
+  pointer-events: none;
+  color: var(--text-secondary);
+}
+
+dialog.team-dialog :is(input:not([type="checkbox"]), select, textarea) {
+  font: inherit;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--surface-muted);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  width: 100%;
+  min-width: 0;
+  transition: border-color var(--transition-fast), background var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+dialog.team-dialog :is(input:not([type="checkbox"]), select) {
+  height: 36px;
+  padding: 0 11px;
+}
+
+dialog.team-dialog select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 30px;
+  cursor: pointer;
+}
+
+dialog.team-dialog select option {
+  background: var(--surface-bg);
+  color: var(--text-primary);
+}
+
+dialog.team-dialog textarea {
+  padding: 9px 11px;
+  min-height: 60px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+dialog.team-dialog :is(input:not([type="checkbox"]), select, textarea)::placeholder {
+  color: var(--text-muted);
+}
+
+dialog.team-dialog :is(input:not([type="checkbox"]), select, textarea):hover:not(:focus) {
+  border-color: var(--border-strong);
+}
+
+dialog.team-dialog :is(input:not([type="checkbox"]), select, textarea):focus {
+  outline: none;
+  background: var(--surface-bg);
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+/* ============================================================
+ * Member Roster Cards
+ * ============================================================ */
+
+dialog.team-dialog .team-members {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 210px;
+  overflow-y: auto;
+  padding: 1px;
+}
+
+dialog.team-dialog .team-member-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 40px;
+  padding: 6px 10px 6px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
+}
+
+dialog.team-dialog .team-member-card:not([data-lead="true"]):hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+dialog.team-dialog .team-member-card[data-checked="true"] {
+  background: color-mix(in srgb, var(--accent-color) 7%, var(--surface-bg));
+  border-color: color-mix(in srgb, var(--accent-color) 42%, var(--border-color));
+  color: var(--text-primary);
+}
+
+dialog.team-dialog .team-member-card[data-checked="true"]:not([data-lead="true"]):hover {
+  border-color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 11%, var(--surface-bg));
+}
+
+dialog.team-dialog .team-member-card[data-lead="true"] {
+  cursor: default;
+}
+
+dialog.team-dialog .team-member-card input[type="checkbox"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  margin: 0;
+  pointer-events: none;
+}
+
+dialog.team-dialog .team-member-card:has(input:focus-visible) {
+  outline: none;
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+dialog.team-dialog .team-member-avatar {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  overflow: hidden;
+}
+
+dialog.team-dialog .team-member-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+dialog.team-dialog .team-member-role {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent-color);
+  background: var(--accent-soft);
+}
+
+dialog.team-dialog .team-member-check {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface-bg);
+  color: transparent;
+  display: grid;
+  place-items: center;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+dialog.team-dialog .team-member-card[data-checked="true"] .team-member-check {
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+  color: var(--accent-contrast);
+}
+
+/* ============================================================
+ * Switch Controls & Execution Option List
+ * ============================================================ */
+
+dialog.team-dialog input[type="checkbox"].team-switch {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--border-strong) 55%, var(--surface-muted));
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+dialog.team-dialog input[type="checkbox"].team-switch::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: transform var(--transition-fast), background var(--transition-fast);
+}
+
+dialog.team-dialog input[type="checkbox"].team-switch:checked {
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+}
+
+dialog.team-dialog input[type="checkbox"].team-switch:checked::before {
+  transform: translateX(14px);
+  background: var(--accent-contrast);
+}
+
+dialog.team-dialog input[type="checkbox"].team-switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+dialog.team-dialog .team-inline-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--surface-muted);
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+dialog.team-dialog .team-inline-toggle:hover {
+  border-color: var(--border-strong);
+}
+
+dialog.team-dialog .team-inline-toggle[hidden] {
+  display: none;
+}
+
+dialog.team-dialog .team-toggle-group {
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+
+dialog.team-dialog .team-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 40px;
+  padding: 8px 13px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: pointer;
+  user-select: none;
+  overflow-wrap: anywhere;
+  transition: background var(--transition-fast);
+}
+
+dialog.team-dialog .team-toggle + .team-toggle,
+dialog.team-dialog .team-toggle + .team-toggle-children,
+dialog.team-dialog .team-toggle-children + .team-toggle {
+  border-top: 1px solid var(--border-color);
+}
+
+dialog.team-dialog .team-toggle:hover {
+  background: color-mix(in srgb, var(--surface-hover) 65%, transparent);
+}
+
+dialog.team-dialog .team-toggle-children {
+  background: color-mix(in srgb, var(--accent-color) 4%, var(--surface-bg));
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--accent-color) 45%, transparent);
+}
+
+dialog.team-dialog .team-toggle-sub {
+  padding-left: 22px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+dialog.team-dialog .team-toggle-sub:has(input:checked) {
+  color: var(--text-primary);
+}
+
+/* ============================================================
+ * Helper Notes, Warnings & Alerts
+ * ============================================================ */
+
+dialog.team-dialog .team-mode-desc,
+dialog.team-dialog .team-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+dialog.team-dialog .team-warning {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--warning);
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-border);
+}
+
+dialog.team-dialog .team-alert {
+  margin: 0;
+  padding: 8px 11px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--danger);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+}
+
+/* ============================================================
+ * Sticky Footer & Action Buttons
+ * ============================================================ */
+
+dialog.team-dialog .team-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 13px 22px;
+  border-top: 1px solid var(--border-color);
+  background: var(--surface-muted);
+  flex-shrink: 0;
+}
+
+dialog.team-dialog .team-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+dialog.team-dialog .team-btn-secondary {
+  border: 1px solid var(--border-color);
+  background: var(--surface-bg);
+  color: var(--text-primary);
+}
+
+dialog.team-dialog .team-btn-secondary:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+dialog.team-dialog .team-btn-primary {
+  padding: 0 16px;
+  border: 1px solid transparent;
+  background: var(--accent-color);
+  color: var(--accent-contrast);
+  font-weight: 600;
+  box-shadow: var(--shadow-xs);
+}
+
+dialog.team-dialog .team-btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-color) 88%, #000);
+}
+
+dialog.team-dialog .team-btn-danger {
+  margin-right: auto;
+  border: 1px solid var(--danger-border);
+  background: transparent;
+  color: var(--danger);
+}
+
+dialog.team-dialog .team-btn-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+}
+
+dialog.team-dialog button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (max-width: 540px) {
+  dialog.team-dialog .team-dialog-header,
+  dialog.team-dialog .team-dialog-body,
+  dialog.team-dialog .team-dialog-footer {
+    padding-inline: 16px;
+  }
+
+  dialog.team-dialog .team-fields,
+  dialog.team-dialog .team-members {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

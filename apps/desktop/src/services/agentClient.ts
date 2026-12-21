@@ -1,22 +1,41 @@
-import type { ClaudeAgentEvent, ClaudeApprovalDecision, ClaudeTurnRequest, JsonValue } from "@app/protocol";
-import type { ChangedFile } from "../types/app";
+import type {
+  ClaudeAgentEvent,
+  ClaudeApprovalDecision,
+  ClaudeTurnRequest,
+  JsonValue,
+  RunControlAction,
+  SidecarEnvelope
+} from "@app/protocol";
+import { asRecord, changedFilesFromValue } from "../utils/changedFiles";
+
+export { changedFilesFromValue };
 
 export type AgentSubmitRequest = ClaudeTurnRequest & {
   threadId: string;
 };
 
-export type AgentEvent = ClaudeAgentEvent;
+export type AgentEvent = ClaudeAgentEvent & {scope?:string; worker?:string};
 
 export type AgentClient = {
   submit(request: AgentSubmitRequest): AsyncIterable<AgentEvent>;
+  sendPrompt?(runId: string, prompt: string): Promise<string>;
+  sendPromptToThread?(threadId: string, prompt: string): Promise<string | undefined>;
+  control?(runId: string, action: RunControlAction, payload?: JsonValue): Promise<JsonValue | undefined>;
+  inspect?(runId: string, request?: ClaudeTurnRequest): Promise<JsonValue | undefined>;
+  rewindPreview?(runId: string, userMessageId: string): Promise<JsonValue | undefined>;
+  rewindApply?(runId: string, userMessageId: string): Promise<JsonValue | undefined>;
+  cancelRun?(runId: string): Promise<void>;
   approve?(decision: ClaudeApprovalDecision): Promise<void>;
-  cancel?(): Promise<void>;
+  cancel?(threadId?: string): Promise<void>;
 };
 
 export const SIDECAR_START_TIMEOUT_MESSAGE =
   "Claude Agent SDK sidecar 已启动，但 20 秒内没有收到任何事件。请检查模型 ID、API 地址、API Key 是否兼容 Claude Agent SDK。";
 
 const SIDECAR_START_TIMEOUT_MS = 20_000;
+const SIDECAR_IDLE_MS = 5 * 60_000;
+const SIDECAR_SHUTDOWN_GRACE_MS = 5_000;
+const SIDECAR_INTERRUPT_TIMEOUT_MS = 2_000;
 const SIDECAR_PROGRAM = "bin/agent-sidecar";
 
 type QueueItem<T> =
@@ -38,27 +57,6 @@ export function createAgentClient(): AgentClient {
   return createTauriSidecarClient();
 }
 
-export function changedFilesFromValue(value: JsonValue | undefined): ChangedFile[] {
-  const record = asRecord(value);
-  const files = record ? record.changedFiles : undefined;
-  if (!Array.isArray(files)) return [];
-
-  return files.flatMap((file) => {
-    const fileRecord = asRecord(file);
-    if (!fileRecord || typeof fileRecord.path !== "string") return [];
-    return [{
-      path: fileRecord.path,
-      plus: typeof fileRecord.plus === "number" ? fileRecord.plus : 0,
-      minus: typeof fileRecord.minus === "number" ? fileRecord.minus : 0,
-      ...(isChangedFileStatus(fileRecord.status) ? { status: fileRecord.status } : {})
-    }];
-  });
-}
-
-function isChangedFileStatus(value: unknown): value is ChangedFile["status"] {
-  return value === "unstaged" || value === "staged" || value === "mixed" || value === "untracked";
-}
-
 export function messageFromJsonValue(value: JsonValue | undefined, fallback: string): string {
   if (typeof value === "string") return value;
   const record = asRecord(value);
@@ -77,66 +75,307 @@ type SidecarCommand = {
 };
 type SidecarCommandFactory = (program: string, args: string[], spawnOptions: { cwd?: string; env: Record<string, string> }) => SidecarCommand;
 
-export function createTauriSidecarClient(commandFactory?: SidecarCommandFactory): AgentClient {
-  let activeChild: { write(data: string): Promise<void>; kill(): Promise<void> } | undefined;
-  return {
-    async approve(decision) {
-      await activeChild?.write(`${JSON.stringify(decision)}\n`);
-    },
-    async cancel() {
-      await activeChild?.kill();
-      activeChild = undefined;
-    },
-    async *submit(request) {
-      const commandOptions = sidecarCommandOptions(request);
-      const command = commandFactory
-        ? commandFactory(commandOptions.program, commandOptions.args, commandOptions.spawnOptions)
-        : await createSidecarCommand(commandOptions.program, commandOptions.args, commandOptions.spawnOptions);
-      const stream = createAsyncQueue<AgentEvent>();
-      const parser = createNdjsonParser((event) => stream.push(event));
-      let hasReceivedEvent = false;
-      let isClosed = false;
-      let child: { write(data: string): Promise<void>; kill(): Promise<void> } | undefined;
-      const markEvent = () => {
-        hasReceivedEvent = true;
-      };
-      const timeoutId = window.setTimeout(() => {
-        if (hasReceivedEvent || isClosed) return;
-        stream.push({ type: "error", message: SIDECAR_START_TIMEOUT_MESSAGE });
-        void child?.kill();
-      }, SIDECAR_START_TIMEOUT_MS);
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve(value: T): void;
+  reject(error: unknown): void;
+};
 
+type RunStream = {
+  threadId: string;
+  queue: ReturnType<typeof createAsyncQueue<AgentEvent>>;
+  timeoutId: ReturnType<typeof setTimeout>;
+  pendingTurns: number;
+};
+
+type PendingControl = {
+  runId: string;
+  action: RunControlAction;
+  deferred: Deferred<JsonValue | undefined>;
+};
+
+type SidecarConnection = {
+  child?: SidecarChild;
+  parser: ReturnType<typeof createSidecarEnvelopeParser>;
+  closed: boolean;
+  writes: number;
+  idleTimer?: ReturnType<typeof setTimeout>;
+  shutdownTimer?: ReturnType<typeof setTimeout>;
+};
+
+export function createTauriSidecarClient(commandFactory?: SidecarCommandFactory): AgentClient {
+  let connection: SidecarConnection | undefined;
+  let connecting: Promise<SidecarConnection> | undefined;
+  let activeRunId: string | undefined;
+  const streams = new Map<string, RunStream>();
+  const pendingControls = new Map<string, PendingControl>();
+  const approvalRuns = new Map<string, string>();
+
+  function scheduleIdleShutdown(current = connection) {
+    if (!current || current !== connection || current.closed || current.writes || streams.size || pendingControls.size) return;
+    clearTimeout(current.idleTimer);
+    current.idleTimer = setTimeout(() => {
+      const child = current.child;
+      if (!child || current !== connection || current.closed || current.writes || streams.size || pendingControls.size) return;
+      // Retire synchronously before writing. A new submit must never reuse a draining process.
+      current.closed = true;
+      connection = undefined;
+      current.shutdownTimer = setTimeout(() => {
+        void child.kill().catch(() => undefined);
+      }, SIDECAR_SHUTDOWN_GRACE_MS);
+      // The watchdog also covers failed and stalled writes.
+      void child.write('{"type":"shutdown"}\n').catch(() => undefined);
+    }, SIDECAR_IDLE_MS);
+  }
+
+  const write = async (command: object) => {
+    const currentConnection = await ensureConnection();
+    if (!currentConnection.child || currentConnection.closed) {
+      throw new Error("Sidecar connection is not available");
+    }
+    currentConnection.writes++;
+    try {
+      await currentConnection.child.write(`${JSON.stringify(command)}\n`);
+    } finally {
+      currentConnection.writes--;
+      scheduleIdleShutdown(currentConnection);
+    }
+  };
+
+  const completeRun = (runId: string, error?: unknown) => {
+    const stream = streams.get(runId);
+    if (!stream) return;
+    streams.delete(runId);
+    scheduleIdleShutdown();
+    clearTimeout(stream.timeoutId);
+    for (const [approvalId, approvalRunId] of approvalRuns) {
+      if (approvalRunId === runId) approvalRuns.delete(approvalId);
+    }
+    if (activeRunId === runId) activeRunId = undefined;
+    if (error === undefined) {
+      stream.queue.close();
+    } else {
+      stream.queue.fail(error);
+    }
+  };
+
+  const failConnection = (currentConnection: SidecarConnection, error: unknown) => {
+    if (currentConnection.closed) return;
+    clearTimeout(currentConnection.idleTimer);
+    currentConnection.closed = true;
+    currentConnection.parser.flush();
+    if (connection === currentConnection) connection = undefined;
+    for (const runId of [...streams.keys()]) completeRun(runId, error);
+    for (const [requestId, pending] of pendingControls) {
+      pendingControls.delete(requestId);
+      pending.deferred.reject(error);
+    }
+  };
+
+  const routeEnvelope = (envelope: SidecarEnvelope) => {
+    if (envelope.type === "event") {
+      const stream = streams.get(envelope.runId);
+      if (!stream) return;
+      clearTimeout(stream.timeoutId);
+      if (envelope.event.type === "approval_request") {
+        approvalRuns.set(envelope.event.approvalId, envelope.runId);
+      }
+      stream.queue.push(envelope.event);
+      if (envelope.event.type === "error") {
+        completeRun(envelope.runId);
+      } else if (envelope.event.type === "result") {
+        stream.pendingTurns = Math.max(0, stream.pendingTurns - 1);
+        if (stream.pendingTurns === 0) completeRun(envelope.runId);
+      }
+      return;
+    }
+
+    const pending = pendingControls.get(envelope.requestId);
+    if (!pending || pending.runId !== envelope.runId || pending.action !== envelope.action) return;
+    pendingControls.delete(envelope.requestId);
+    scheduleIdleShutdown();
+    if (envelope.type === "control_result") {
+      pending.deferred.resolve(envelope.result);
+    } else {
+      pending.deferred.reject(new Error(envelope.message));
+    }
+  };
+
+  async function ensureConnection(): Promise<SidecarConnection> {
+    if (connection && !connection.closed) {
+      clearTimeout(connection.idleTimer);
+      return connection;
+    }
+    if (connecting) return connecting;
+
+    const starting = (async () => {
+      const options = sidecarCommandOptions();
+      const command = commandFactory
+        ? commandFactory(options.program, options.args, options.spawnOptions)
+        : await createSidecarCommand(options.program, options.args, options.spawnOptions);
+      const currentConnection = {} as SidecarConnection;
+      currentConnection.closed = false;
+      currentConnection.writes = 0;
+      currentConnection.parser = createSidecarEnvelopeParser((envelope) => routeEnvelope(envelope));
       command.stdout.on("data", (chunk) => {
-        const beforeEvent = hasReceivedEvent;
-        parser.push(chunk);
-        if (!beforeEvent && chunk.trim()) markEvent();
+        if (!currentConnection.closed) currentConnection.parser.push(chunk);
       });
       command.stderr.on("data", (chunk) => {
+        if (currentConnection.closed) return;
         const message = chunk.trim();
-        if (message) stream.push({ type: "error", message });
+        if (!message) return;
+        for (const stream of streams.values()) {
+          stream.queue.push({ type: "error", message });
+        }
       });
       command.on("error", (message) => {
-        markEvent();
-        stream.push({ type: "error", message: unknownErrorMessage(message, "Sidecar command failed") });
-        stream.close();
+        failConnection(currentConnection, new Error(unknownErrorMessage(message, "Sidecar command failed")));
       });
       command.on("close", ({ code, signal }) => {
-        isClosed = true;
-        if (activeChild === child) {
-          activeChild = undefined;
-        }
-        window.clearTimeout(timeoutId);
-        parser.flush();
-        if (code !== 0) {
-          stream.push({ type: "error", message: `Sidecar exited with code ${code ?? "null"}${signal ? ` and signal ${signal}` : ""}` });
-        }
-        stream.close();
+        clearTimeout(currentConnection.shutdownTimer);
+        const suffix = `${code !== 0 ? ` with code ${code ?? "null"}` : ""}${signal ? ` and signal ${signal}` : ""}`;
+        failConnection(currentConnection, new Error(`Sidecar exited${suffix}`));
       });
 
-      child = await command.spawn();
-      activeChild = child;
+      try {
+        currentConnection.child = await command.spawn();
+        if (currentConnection.closed) {
+          await currentConnection.child.kill();
+          throw new Error("Sidecar exited before it was ready");
+        }
+        connection = currentConnection;
+        return currentConnection;
+      } catch (error) {
+        failConnection(currentConnection, error);
+        throw error;
+      }
+    })();
+    connecting = starting;
+    try {
+      return await starting;
+    } finally {
+      if (connecting === starting) connecting = undefined;
+    }
+  }
 
-      yield* stream;
+  const requestControl = async (runId: string, action: RunControlAction, payload?: JsonValue): Promise<{
+    requestId: string;
+    promise: Promise<JsonValue | undefined>;
+  }> => {
+    const currentConnection = await ensureConnection();
+    if (!currentConnection.child || currentConnection.closed) throw new Error("Sidecar connection is not available");
+    const requestId = crypto.randomUUID();
+    const deferred = createDeferred<JsonValue | undefined>();
+    pendingControls.set(requestId, { runId, action, deferred });
+    // A close or error can arrive before the write promise resolves.
+    void deferred.promise.catch(() => undefined);
+    currentConnection.writes++;
+    try {
+      await currentConnection.child.write(`${JSON.stringify({ type: "control", runId, requestId, action, ...(payload === undefined ? {} : { payload }) })}\n`);
+    } catch (error) {
+      pendingControls.delete(requestId);
+      throw error;
+    } finally {
+      currentConnection.writes--;
+      scheduleIdleShutdown(currentConnection);
+    }
+    return { requestId, promise: deferred.promise };
+  };
+
+  const cancelRun = async (runId: string) => {
+    const control = await requestControl(runId, "interrupt");
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const completed = await Promise.race([
+      control.promise.then(() => true),
+      new Promise<boolean>((resolve) => {
+        timeoutId = setTimeout(() => resolve(false), SIDECAR_INTERRUPT_TIMEOUT_MS);
+      })
+    ]);
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+    if (completed) return;
+
+    const pending = pendingControls.get(control.requestId);
+    if (pending) {
+      pendingControls.delete(control.requestId);
+      pending.deferred.reject(new Error("Sidecar interrupt timed out"));
+    }
+    const currentConnection = connection;
+    if (currentConnection?.child && !currentConnection.closed) {
+      await currentConnection.child.kill();
+    }
+  };
+
+  return {
+    async sendPrompt(runId, prompt) {
+      const userMessageId = crypto.randomUUID();
+      const stream = streams.get(runId);
+      if (stream) stream.pendingTurns += 1;
+      try {
+        await write({ type: "prompt", runId, prompt, userMessageId });
+      } catch (error) {
+        if (stream) stream.pendingTurns = Math.max(0, stream.pendingTurns - 1);
+        throw error;
+      }
+      return userMessageId;
+    },
+    async sendPromptToThread(threadId, prompt) {
+      const entry = [...streams].find(([, stream]) => stream.threadId === threadId);
+      if (!entry) return undefined;
+      const [runId, stream] = entry;
+      const userMessageId = crypto.randomUUID();
+      stream.pendingTurns += 1;
+      try {
+        await write({ type: "prompt", runId, prompt, userMessageId });
+      } catch (error) {
+        stream.pendingTurns = Math.max(0, stream.pendingTurns - 1);
+        throw error;
+      }
+      return userMessageId;
+    },
+    async control(runId, action, payload) {
+      return (await requestControl(runId, action, payload)).promise;
+    },
+    async inspect(runId, request) {
+      return (await requestControl(runId, "inspect", request ? { request } : undefined)).promise;
+    },
+    async rewindPreview(runId, userMessageId) {
+      return (await requestControl(runId, "rewind_preview", { userMessageId })).promise;
+    },
+    async rewindApply(runId, userMessageId) {
+      return (await requestControl(runId, "rewind_apply", { userMessageId })).promise;
+    },
+    cancelRun,
+    async approve(decision) {
+      const runId = approvalRuns.get(decision.approvalId) ?? activeRunId;
+      if (!runId) return;
+      await write({ ...decision, runId });
+      approvalRuns.delete(decision.approvalId);
+    },
+    async cancel(threadId) {
+      if (threadId) {
+        await Promise.all([...streams].filter(([, stream]) => stream.threadId === threadId).map(([id]) => cancelRun(id)));
+      } else if (activeRunId) await cancelRun(activeRunId);
+    },
+    async *submit(request) {
+      const runId = crypto.randomUUID();
+      const userMessageId = crypto.randomUUID();
+      const stream = createAsyncQueue<AgentEvent>();
+      const timeoutId = setTimeout(() => {
+        if (!streams.has(runId)) return;
+        stream.push({ type: "error", message: SIDECAR_START_TIMEOUT_MESSAGE });
+        completeRun(runId);
+      }, SIDECAR_START_TIMEOUT_MS);
+      streams.set(runId, { threadId: request.threadId, queue: stream, timeoutId, pendingTurns: 1 });
+      activeRunId = runId;
+      try {
+        await write({ type: "start", runId, request: toTurnRequest(request), userMessageId });
+        yield* stream;
+      } catch (error) {
+        completeRun(runId);
+        throw error;
+      } finally {
+        completeRun(runId);
+      }
     }
   };
 }
@@ -150,7 +389,7 @@ async function createSidecarCommand(
   return Command.sidecar(program, args, spawnOptions);
 }
 
-export function sidecarCommandOptions(_request: AgentSubmitRequest): {
+export function sidecarCommandOptions(_request?: AgentSubmitRequest): {
   program: string;
   args: string[];
   spawnOptions: { cwd?: string; env: Record<string, string> };
@@ -159,9 +398,7 @@ export function sidecarCommandOptions(_request: AgentSubmitRequest): {
     program: SIDECAR_PROGRAM,
     args: [],
     spawnOptions: {
-      env: {
-        CLAUDE_DESKTOP_TURN_REQUEST: JSON.stringify(toTurnRequest(_request))
-      }
+      env: {}
     }
   };
 }
@@ -183,17 +420,46 @@ function createUnavailableAgentClient(): AgentClient {
   };
 }
 
-export function parseAgentEventLine(line: string): AgentEvent | undefined {
+function createLineParser<T>(parseLine: (line: string) => T | undefined, onValue: (value: T) => void) {
+  let buffer = "";
+
+  const drain = (final = false) => {
+    const lines = buffer.split("\n");
+    const completeLines = final ? lines : lines.slice(0, -1);
+    buffer = final ? "" : lines.at(-1) ?? "";
+    for (const line of completeLines) {
+      const value = parseLine(line);
+      if (value !== undefined) onValue(value);
+    }
+  };
+
+  return {
+    push(chunk: string) {
+      buffer += chunk;
+      drain();
+    },
+    flush() {
+      drain(true);
+    }
+  };
+}
+
+export function createSidecarEnvelopeParser(onEnvelope: (envelope: SidecarEnvelope) => void) {
+  return createLineParser(parseSidecarEnvelopeLine, onEnvelope);
+}
+
+function parseSidecarEnvelopeLine(line: string): SidecarEnvelope | undefined {
   const trimmed = line.trim();
   if (!trimmed) return undefined;
   try {
-    return JSON.parse(trimmed) as AgentEvent;
-  } catch (error) {
-    return {
-      type: "error",
-      message: error instanceof Error ? error.message : "Failed to parse sidecar event"
-    };
+    const value = JSON.parse(trimmed) as SidecarEnvelope;
+    if (value && typeof value === "object" && (value.type === "event" || value.type === "control_result" || value.type === "control_error")) {
+      return value;
+    }
+  } catch {
+    // The persistent connection remains usable after a malformed output line.
   }
+  return undefined;
 }
 
 export function unknownErrorMessage(error: unknown, fallback: string): string {
@@ -211,29 +477,14 @@ export function unknownErrorMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function createNdjsonParser(onEvent: (event: AgentEvent) => void) {
-  let buffer = "";
-
-  function drain(final = false) {
-    const lines = buffer.split("\n");
-    const completeLines = final ? lines : lines.slice(0, -1);
-    buffer = final ? "" : lines.at(-1) ?? "";
-
-    for (const line of completeLines) {
-      const event = parseAgentEventLine(line);
-      if (event) onEvent(event);
-    }
-  }
-
-  return {
-    push(chunk: string) {
-      buffer += chunk;
-      drain();
-    },
-    flush() {
-      drain(true);
-    }
-  };
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
 }
 
 function createAsyncQueue<T>(): AsyncIterable<T> & {
@@ -284,8 +535,4 @@ function toTurnRequest(request: AgentSubmitRequest): ClaudeTurnRequest {
     id: request.id ?? request.threadId,
     prompt: request.prompt
   };
-}
-
-function asRecord(value: JsonValue | undefined): Record<string, JsonValue> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
 }

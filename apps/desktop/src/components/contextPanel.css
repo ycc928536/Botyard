@@ -1,0 +1,104 @@
+.context-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 12px;
+  padding: 16px;
+  overflow: auto;
+  font-size: 13px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.context-panel > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.context-panel button, .context-panel textarea {
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--surface-bg);
+  color: inherit;
+  font-size: 12px;
+}
+.context-panel textarea {
+  width: 100%;
+  resize: vertical;
+  line-height: 1.6;
+}
+.context-panel button:disabled { opacity: .5; }
+
+.context-panel button:hover:enabled, .context-panel button.context-primary {
+  border-color: var(--accent-color);
+  background: var(--accent-soft);
+}
+.context-panel p, .context-panel span {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.7;
+}
+
+/* The chip anchors the popover; the panel opens next to the composer instead of over it. */
+.context-launcher { position: relative; display: inline-flex; }
+.wb-launch.context-high { color: var(--danger); }
+.context-popover {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  z-index: 40;
+  width: min(420px, calc(100vw - 32px));
+  max-height: min(560px, calc(100dvh - 120px));
+  overflow: auto;
+  scrollbar-width: thin;
+  border: 1px solid var(--border-color);
+  border-radius: 16px;
+  background: var(--surface-bg);
+  box-shadow: var(--shadow-modal, 0 18px 46px rgb(0 0 0 / 22%));
+  animation: menu-in var(--transition, 160ms) var(--ease-out, ease-out) both;
+}
+@media (max-width: 520px) {
+  /* Keep the panel on screen when the composer sits near the right edge. */
+  .context-popover { left: auto; right: 0; }
+}
+.context-summary footer {
+  display: flex;
+  align-items: center;
+}
+.context-summary {
+  --usage-track: color-mix(in srgb, var(--text-primary) 11%, var(--surface-bg));
+  font-variant-numeric: tabular-nums;
+}
+.usage-dashboard { display: grid; grid-template-columns: 126px 1fr; gap: 30px; align-items: center; padding: 22px 26px; }
+.usage-ring { position: relative; aspect-ratio: 1; display: grid; place-content: center; justify-items: center; }
+.usage-ring svg { position: absolute; inset: 0; width: 100%; transform: rotate(-90deg); fill: none; stroke-width: 9px; }
+.usage-ring strong { font-size: 24px; font-weight: 600; letter-spacing: -.04em; }
+.usage-ring small, .usage-caption span { color: var(--text-secondary); font-size: 12px; }
+.usage-caption, .usage-data dl > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.usage-caption { padding-bottom: 9px; border-bottom: 1px solid var(--border-color); font-size: 13px; }
+.usage-data dl { display: grid; margin: 10px 0 0; gap: 9px; font-size: 13px; }
+.usage-data dt { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); }
+.usage-data i { width: 9px; height: 9px; border-radius: 3px; }
+.usage-data dd { margin: 0; font-weight: 550; }
+.usage-note { margin: 0 20px 18px; padding: 12px 14px; background: var(--surface-muted); border-radius: 10px; font-size: 13px; overflow-wrap: anywhere; }
+.usage-note p { margin: 4px 0 0; font-size: 12px; line-height: 1.6; color: var(--text-secondary); }
+@media(max-width:430px) {
+  .usage-dashboard { grid-template-columns: 100px 1fr; gap: 16px; padding: 16px; }
+  .usage-ring strong { font-size: 19px; }
+  .usage-caption { flex-wrap: wrap; }
+}
+.context-summary footer { border-top: 1px solid var(--border-color); padding: 13px 20px; gap: 8px; justify-content: flex-end; }
+.context-summary button {
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 8px 14px;
+}
+.context-summary button.context-compress { background: var(--accent-color); color: var(--accent-contrast); border-color: transparent; }
+.context-summary button.context-danger { background: var(--danger); color: var(--surface-bg); border-color: transparent; }
+.context-summary button:hover { filter: brightness(.94); }

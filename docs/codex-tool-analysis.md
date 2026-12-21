@@ -151,7 +151,7 @@ Claude Agent SDK                  ← 真正的 Agent 运行时
 
 ## 四、与市场主流 Codex 类工具的对比
 
-| 功能领域 | Codebench | Cursor | Windsurf | Codex CLI | Claude Code CLI |
+| 功能领域 | AgentMatrix | Cursor | Windsurf | Codex CLI | Claude Code CLI |
 |----------|---------------------|--------|----------|-----------|-----------------|
 | **IDE 集成** | ❌ 独立桌面 | ✅ VS Code fork | ✅ VS Code fork | ❌ 终端 | ❌ 终端 |
 | **代码编辑器** | ❌ 无 | ✅ 完整 IDE | ✅ 完整 IDE | ❌ 无 | ❌ 无 |

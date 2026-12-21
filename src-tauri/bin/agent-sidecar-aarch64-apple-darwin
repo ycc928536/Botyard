@@ -4,8 +4,16 @@ set -euo pipefail
 contents_dir="$(cd "$(dirname "$0")/.." && pwd)"
 resources_dir="$contents_dir/Resources"
 sidecar_dir="$resources_dir/sidecar"
-entry="$sidecar_dir/app/index.js"
+entry="$sidecar_dir/app/sidecar.mjs"
 node_bin="$contents_dir/MacOS/node"
+
+# Unbundled Tauri dev builds place resources next to the executable.
+if [[ ! -d "$contents_dir/MacOS" ]]; then
+  runtime_dir="$(cd "$(dirname "$0")" && pwd)"
+  sidecar_dir="$runtime_dir/sidecar"
+  entry="$sidecar_dir/app/sidecar.mjs"
+  node_bin="$runtime_dir/node"
+fi
 
 if [[ ! -f "$entry" ]]; then
   echo "{\"type\":\"error\",\"message\":\"Bundled sidecar entry not found: $entry\"}"
