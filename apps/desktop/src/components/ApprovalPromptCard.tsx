@@ -4,6 +4,7 @@ export function ApprovalPromptCard({
   message,
   toolName,
   pending = false,
+  stalled = false,
   error,
   onAllow,
   onDeny
@@ -11,6 +12,8 @@ export function ApprovalPromptCard({
   message: string;
   toolName?: string;
   pending?: boolean;
+  /** The decision may already be on the sidecar; retrying could double-submit. */
+  stalled?: boolean;
   error?: string;
   onAllow: () => void;
   onDeny: () => void;
@@ -25,13 +28,14 @@ export function ApprovalPromptCard({
       </div>
       <div className="approval-prompt-copy">
         <strong>{title}</strong>
-        <p>{message}</p>
+        {/* 默认文案只是把工具名再说一遍，卡片标题已有，不重复显示。 */}
+        <p>{toolName && message === `${toolName} 需要在桌面端批准后才能执行。` ? "请确认是否允许执行。" : message}</p>
         {error ? <p className="approval-prompt-error">{error}</p> : null}
       </div>
       <div className="approval-prompt-actions">
         <button
           className="deny"
-          disabled={pending}
+          disabled={pending || stalled}
           type="button"
           onClick={onDeny}
         >
@@ -46,7 +50,7 @@ export function ApprovalPromptCard({
         </button>
         <button
           className="allow"
-          disabled={pending}
+          disabled={pending || stalled}
           type="button"
           onClick={onAllow}
         >

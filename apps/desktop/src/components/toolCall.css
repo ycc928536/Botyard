@@ -1,0 +1,58 @@
+/* One tool call = one action row: icon · verb · target · status, output on demand. */
+.tool-call { min-width: 0; border-radius: 8px; }
+.tool-call-head {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; min-height: 30px;
+  padding: 4px 8px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--text-secondary); font: inherit; font-size: 13px; text-align: left;
+}
+button.tool-call-head { cursor: pointer; }
+button.tool-call-head:hover { background: var(--surface-hover); color: var(--text-primary); }
+button.tool-call-head:focus-visible { outline: 2px solid var(--accent-color); outline-offset: -2px; }
+.tool-call-icon { flex: none; color: var(--text-muted); }
+.tool-call-verb { flex: none; color: var(--text-secondary); }
+.tool-call-target { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.tool-call-target strong { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--text-primary); font-weight: 500; }
+.tool-call-target .tool-call-dim { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-size: 12px; direction: rtl; text-align: left; unicode-bidi: plaintext; }
+code.tool-call-target {
+  display: block; padding: 1px 6px; border-radius: 5px; background: var(--code-bg, var(--surface-muted));
+  color: var(--text-primary); font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; text-overflow: ellipsis;
+}
+.tool-call-meta { display: flex; flex: none; align-items: center; gap: 8px; margin-left: auto; padding-left: 8px; font-size: 12px; }
+.tool-call-lines { display: inline-flex; gap: 5px; font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.tool-call-lines ins { color: var(--success); text-decoration: none; }
+.tool-call-lines del { color: var(--danger); text-decoration: none; }
+.tool-call-duration { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.tool-call-status { padding: 0 6px; border-radius: 999px; background: var(--surface-hover); color: var(--text-muted); font-size: 11px; line-height: 18px; }
+.tool-call-status.error { background: var(--danger-soft); color: var(--danger); }
+.tool-call-spinner {
+  width: 12px; height: 12px; border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--accent-color) 25%, transparent); border-top-color: var(--accent-color);
+  animation: tool-call-spin .8s linear infinite;
+}
+@keyframes tool-call-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .tool-call-spinner { animation-duration: 2.4s; } }
+.tool-call-chevron { color: var(--text-muted); transition: transform var(--transition-fast); }
+.tool-call[data-open] .tool-call-chevron { transform: rotate(90deg); }
+.tool-call[data-status=running] .tool-call-icon { color: var(--accent-color); }
+.tool-call[data-status=error] .tool-call-icon { color: var(--danger); }
+
+.tool-call-output { position: relative; margin: 2px 0 6px 29px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--code-bg, var(--surface-muted)); }
+.tool-call[data-status=error] .tool-call-output { border-color: color-mix(in srgb, var(--danger) 40%, var(--border-color)); }
+.tool-call-output pre {
+  max-height: 320px; margin: 0; padding: 10px 12px; overflow: auto;
+  color: var(--text-primary); font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.tool-call-output small { display: block; padding: 6px 12px; border-top: 1px solid var(--border-color); color: var(--text-muted); font-size: 11.5px; }
+.tool-call-copy {
+  position: absolute; top: 6px; right: 6px; padding: 2px 8px; border: 1px solid var(--border-color); border-radius: 6px;
+  background: var(--surface-bg); color: var(--text-secondary); font-size: 11px; opacity: 0; transition: opacity var(--transition-fast);
+}
+.tool-call-output:hover .tool-call-copy, .tool-call-copy:focus-visible { opacity: 1; }
+
+/* Group: summary header, then rows hanging off a thin rail. */
+.history-tools-list { display: grid; gap: 1px; margin: 2px 0 0 13px; padding-left: 8px; border-left: 1px solid var(--border-color); }
+.history-tools > button .history-tools-failed { padding: 0 6px; border-radius: 999px; background: var(--danger-soft); color: var(--danger); font-size: 11px; font-style: normal; line-height: 18px; }
+.history-tools > button strong { overflow: hidden; text-overflow: ellipsis; }
+.conversation:not(.group-chat) > .history-tools.single { margin: 2px auto; }
+.conversation:not(.group-chat) > .history-tools.single .tool-call-head { margin-left: -8px; width: calc(100% + 8px); }
+.history-tools-list > .agent-line.tool { margin: 0; }

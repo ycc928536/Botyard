@@ -1,40 +1,90 @@
-import { useState } from "react";
+import { ModelReliability } from "./ModelReliability";
+import { AgentsSettings } from "./settings/AgentsSettings";
+import { TeamSettings } from "./settings/TeamSettings";
+import { ShortcutSettings } from "./settings/ShortcutSettings";
+import type { Bot } from "../utils/bots";
+import type { SettingsPage } from "./settings/shared";
+import { FileIcon, FolderIcon, FileDiffIcon, SearchIcon } from "./Icons";
+import { Fragment, useState } from "react";
 import type { ModelProfile, RunSettings, RunSettingsUpdater } from "../types/app";
 import type { DialogState, McpDraft, McpEditorState, ProfileDraft } from "./settings/shared";
-import { emptyDraft, emptyMcpDraft, draftFromProfile, profileFromDraft, pages } from "./settings/shared";
+import {
+  emptyDraft,
+  emptyMcpDraft,
+  draftFromProfile,
+  editProfile,
+  profileLabel,
+  selectProfile,
+  duplicateProfile,
+  deleteProfile,
+  addProfile,
+  pages
+} from "./settings/shared";
 import { ModelsSettings } from "./settings/ModelsSettings";
 import { AppearanceSettings } from "./settings/AppearanceSettings";
 import { RunSettingsView } from "./settings/RunSettingsView";
 import { McpSettingsView } from "./settings/McpSettingsView";
+import { ModelCombobox } from "./ModelCombobox";
+import { fetchModelList } from "../services/modelList";
 import { formatMcpCommand, parseMcpCommandLine } from "../utils/mcp";
 
+import { ActivityIcon, GearIcon, ShieldIcon, SparkleIcon, XIcon } from "./Icons";
+import "./settings/settingsLayout.css";
+
+const pageIcons = { models: SparkleIcon, appearance: GearIcon, run: ActivityIcon, mcp: ShieldIcon,
+  agents: ActivityIcon, team: SparkleIcon, shortcuts: GearIcon, tools: GearIcon,
+  session: ShieldIcon, budget: ActivityIcon, skills: FileIcon, plugins: FolderIcon,
+  debug: FileDiffIcon, advanced: GearIcon };
+
 type RunSettingsPanelProps = {
+  bots: Bot[];
   settings: RunSettings;
   disabled?: boolean;
   onClose?: () => void;
   onChange: (updater: RunSettingsUpdater) => void;
 };
 
-function profileLabel(profile: ModelProfile): string {
-  return profile.name.trim() || profile.model.trim() || "未命名模型";
-}
-
-export function RunSettingsPanel({ settings, disabled = false, onClose, onChange }: RunSettingsPanelProps) {
-  const [activePage, setActivePage] = useState<"models" | "appearance" | "run" | "mcp">("models");
+export function RunSettingsPanel({ bots, settings, disabled = false, onClose, onChange }: RunSettingsPanelProps) {
+  const [activePage, setActivePage] = useState<SettingsPage>("models");
+  const [query, setQuery] = useState("");
+  const matches = pages.filter(page => query.toLowerCase().trim().split(/\s+/).every(word =>
+    [page.label, page.keywords, page.description, page.group, page.id].join(" ").toLowerCase().includes(word)
+  ));
   const [dialog, setDialog] = useState<DialogState>(null);
+  const [showKey, setShowKey] = useState(false);
   const [mcpDraft, setMcpDraft] = useState<McpDraft>(emptyMcpDraft);
   const [mcpEditor, setMcpEditor] = useState<McpEditorState>({ mode: "create" });
 
+  const [modelOptions, setModelOptions] = useState<string[]>([]);
+  const [modelFetch, setModelFetch] = useState<{ busy: boolean; message?: string }>({ busy: false });
+
+  async function loadModels() {
+    if (!dialog) return;
+    setModelFetch({ busy: true });
+    try {
+      const models = await fetchModelList(dialog.draft.baseUrl, dialog.draft.apiKey);
+      setModelOptions(models);
+      setModelFetch({ busy: false, message: `已获取 ${models.length} 个模型，可在“模型 ID”或“备用模型”的下拉里选择，也可手动输入` });
+    } catch (error) {
+      setModelFetch({ busy: false, message: "获取失败：" + (error instanceof Error ? error.message : String(error)) });
+    }
+  }
+
   function openAddDialog() {
+    setModelOptions([]);
+    setModelFetch({ busy: false });
     setDialog({ mode: "add", draft: emptyDraft });
   }
 
   function openEditDialog(profile: ModelProfile) {
+    setModelOptions([]);
+    setModelFetch({ busy: false });
     setDialog({ mode: "edit", profileId: profile.id, draft: draftFromProfile(profile) });
   }
 
   function closeDialog() {
     setDialog(null);
+    setShowKey(false);
   }
 
   function updateDraft(key: keyof ProfileDraft, value: string) {
@@ -45,67 +95,20 @@ export function RunSettingsPanel({ settings, disabled = false, onClose, onChange
     if (!dialog) return;
 
     if (dialog.mode === "add") {
-      const profile = profileFromDraft(dialog.draft, `profile-${Date.now()}-${Math.random().toString(16).slice(2)}`);
-
-      onChange((current) => ({
-        ...current,
-        activeModelProfileId: profile.id,
-        modelProfiles: [...current.modelProfiles, profile]
-      }));
+      onChange((current) => addProfile(current, dialog.draft, `profile-${Date.now()}-${Math.random().toString(16).slice(2)}`));
       closeDialog();
       return;
     }
 
-    onChange((current) => ({
-      ...current,
-      modelProfiles: current.modelProfiles.map((profile) =>
-        profile.id === dialog.profileId ? profileFromDraft(dialog.draft, profile.id) : profile
-      )
-    }));
+    onChange(current=>editProfile(current,dialog.draft,dialog.profileId));
     closeDialog();
-  }
-
-  function selectModelProfile(profileId: string) {
-    onChange((current) => ({ ...current, activeModelProfileId: profileId }));
-  }
-
-  function duplicateProfile(profileId: string) {
-    onChange((current) => {
-      const sourceProfile = current.modelProfiles.find((profile) => profile.id === profileId);
-      if (!sourceProfile) return current;
-      const profile: ModelProfile = {
-        ...sourceProfile,
-        id: `profile-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-        name: `${profileLabel(sourceProfile)} Copy`,
-        apiKey: ""
-      };
-
-      return {
-        ...current,
-        activeModelProfileId: profile.id,
-        modelProfiles: [...current.modelProfiles, profile]
-      };
-    });
-  }
-
-  function deleteProfile(profileId: string) {
-    onChange((current) => {
-      if (current.modelProfiles.length <= 1) return current;
-      const remainingProfiles = current.modelProfiles.filter((profile) => profile.id !== profileId);
-
-      return {
-        ...current,
-        activeModelProfileId: current.activeModelProfileId === profileId ? remainingProfiles[0].id : current.activeModelProfileId,
-        modelProfiles: remainingProfiles
-      };
-    });
   }
 
   function updateAppearance(updater: RunSettingsUpdater) {
     onChange(updater);
   }
 
-  function updateRunField(key: keyof RunSettings, value: string | boolean) {
+  function updateRunField(key: keyof RunSettings, value: string | boolean | number) {
     onChange((current) => ({ ...current, [key]: value }));
   }
 
@@ -189,35 +192,52 @@ export function RunSettingsPanel({ settings, disabled = false, onClose, onChange
       >
         <aside className="settings-center-nav">
           <header>
-            <span>Settings</span>
+            <span>AgentMatrix</span>
             <strong>设置中心</strong>
           </header>
+          <label className="setting-search"><SearchIcon size={15} />
+            <input type="search" aria-label="搜索设置" placeholder="搜索设置…" value={query}
+              onChange={event => setQuery(event.target.value)}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Enter" && matches[0]) setActivePage(matches[0].id);
+                if (event.key === "Escape") { event.stopPropagation(); setQuery(""); }
+              }} />
+          </label>
+          {!matches.length && <p className="settings-hint">没有匹配的设置</p>}
           <nav aria-label="设置分类" role="tablist">
-            {pages.map((page) => (
-              <button
-                aria-label={page.label}
-                aria-selected={activePage === page.id}
-                className={activePage === page.id ? "active" : ""}
-                key={page.id}
-                role="tab"
-                type="button"
-                onClick={() => setActivePage(page.id)}
-              >
-                <strong>{page.label}</strong>
-                <small>{page.description}</small>
-              </button>
-            ))}
+            {matches.map((page, index) => {
+              const PageIcon = pageIcons[page.id];
+              return (
+                <Fragment key={page.id}>
+                {matches[index - 1]?.group !== page.group && <span className="nav-group">{page.group}</span>}
+                <button
+                  aria-label={page.label}
+                  aria-selected={activePage === page.id}
+                  className={activePage === page.id ? "active" : ""}
+                  key={page.id}
+                  role="tab"
+                  type="button"
+                  onClick={() => setActivePage(page.id)}
+                >
+                  <PageIcon size={16} aria-hidden="true" />
+                  <strong>{page.label}</strong>
+
+                </button>
+                </Fragment>
+              );
+            })}
           </nav>
         </aside>
 
-        <main className="settings-center-content">
+        <main key={activePage} className="settings-center-content">
           <header className="settings-header">
             <div>
               <span>{pages.find((page) => page.id === activePage)?.description}</span>
               <h2>{pages.find((page) => page.id === activePage)?.label}</h2>
             </div>
             {onClose ? (
-              <button type="button" aria-label="关闭运行设置" onClick={onClose}>×</button>
+              <button type="button" aria-label="关闭运行设置" onClick={onClose}><XIcon size={16} /></button>
             ) : null}
           </header>
 
@@ -226,10 +246,10 @@ export function RunSettingsPanel({ settings, disabled = false, onClose, onChange
               disabled={disabled}
               settings={settings}
               onAdd={openAddDialog}
-              onDelete={deleteProfile}
-              onDuplicate={duplicateProfile}
+              onDelete={(id) => onChange((current) => deleteProfile(current, id))}
+              onDuplicate={(id) => onChange((current) => duplicateProfile(current, id))}
               onEdit={openEditDialog}
-              onSelect={selectModelProfile}
+              onSelect={(id) => onChange((current) => selectProfile(current, id))}
             />
           ) : null}
 
@@ -237,8 +257,11 @@ export function RunSettingsPanel({ settings, disabled = false, onClose, onChange
             <AppearanceSettings settings={settings} onChange={updateAppearance} />
           ) : null}
 
-          {activePage === "run" ? (
-            <RunSettingsView disabled={disabled} settings={settings} onUpdate={updateRunField} />
+          {activePage === "agents" && <AgentsSettings settings={settings} onModels={() => { setQuery(""); setActivePage("models"); }} />}
+          {activePage === "shortcuts" && <ShortcutSettings />}
+          {activePage === "team" && <TeamSettings bots={bots} />}
+          {["run", "tools", "session", "budget", "skills", "plugins", "debug", "advanced"].includes(activePage) ? (
+            <RunSettingsView page={activePage} disabled={disabled} settings={settings} onUpdate={updateRunField} />
           ) : null}
 
           {activePage === "mcp" ? (
@@ -276,7 +299,7 @@ export function RunSettingsPanel({ settings, disabled = false, onClose, onChange
                   <strong>{dialog.mode === "add" ? "新增模型配置" : "编辑模型配置"}</strong>
                   <small>{dialog.mode === "add" ? "创建一个可快速切换的模型端点" : "修改当前模型端点信息"}</small>
                 </div>
-                <button type="button" aria-label="关闭模型配置弹框" onClick={closeDialog}>×</button>
+                <button type="button" aria-label="关闭模型配置弹框" onClick={closeDialog}><XIcon size={16} /></button>
               </header>
 
               <div className="add-profile-body">
@@ -290,42 +313,63 @@ export function RunSettingsPanel({ settings, disabled = false, onClose, onChange
                     onChange={(event) => updateDraft("name", event.target.value)}
                   />
                 </label>
-                <label className="add-profile-field">
-                  <span>模型 ID</span>
-                  <input
-                    aria-label={dialog.mode === "add" ? "新模型 ID" : "编辑模型 ID"}
-                    placeholder="claude-* 或自定义模型名"
-                    value={dialog.draft.model}
-                    onChange={(event) => updateDraft("model", event.target.value)}
-                  />
-                </label>
-                <label className="add-profile-field">
-                  <span>备用模型</span>
-                  <input
-                    aria-label={dialog.mode === "add" ? "新备用模型" : "编辑备用模型"}
-                    placeholder="可选"
-                    value={dialog.draft.fallbackModel}
-                    onChange={(event) => updateDraft("fallbackModel", event.target.value)}
-                  />
-                </label>
-                <label className="add-profile-field">
-                  <span>API 地址</span>
-                  <input
-                    aria-label={dialog.mode === "add" ? "新 API 地址" : "编辑 API 地址"}
-                    placeholder="https://api.anthropic.com"
-                    value={dialog.draft.baseUrl}
-                    onChange={(event) => updateDraft("baseUrl", event.target.value)}
-                  />
-                </label>
-                <label className="add-profile-field">
-                  <span>API Key</span>
-                  <input
-                    aria-label={dialog.mode === "add" ? "新 API Key" : "编辑 API Key"}
-                    type="password"
-                    value={dialog.draft.apiKey}
-                    onChange={(event) => updateDraft("apiKey", event.target.value)}
-                  />
-                </label>
+                <fieldset className="add-profile-section">
+                  <legend>连接</legend>
+                  <label className="add-profile-field">
+                    <span>API 地址</span>
+                    <input
+                      aria-label={dialog.mode === "add" ? "新 API 地址" : "编辑 API 地址"}
+                      placeholder="https://api.anthropic.com"
+                      inputMode="url"
+                      spellCheck={false}
+                      value={dialog.draft.baseUrl}
+                      onChange={(event) => updateDraft("baseUrl", event.target.value)}
+                    />
+                    <small>留空则使用 Claude SDK 默认端点</small>
+                  </label>
+                  <label className="add-profile-field">
+                    <span>API Key</span>
+                    <div className="secret-input">
+                      <input
+                        aria-label={dialog.mode === "add" ? "新 API Key" : "编辑 API Key"}
+                        type={showKey ? "text" : "password"}
+                        autoComplete="off"
+                        spellCheck={false}
+                        placeholder="sk-…"
+                        value={dialog.draft.apiKey}
+                        onChange={(event) => updateDraft("apiKey", event.target.value)}
+                      />
+                      <button type="button" aria-pressed={showKey} aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
+                        onClick={() => setShowKey(value => !value)}>{showKey ? "隐藏" : "显示"}</button>
+                    </div>
+                    <small>桌面端使用系统钥匙串保存密钥</small>
+                  </label>
+                </fieldset>
+                <fieldset className="add-profile-section">
+                  <legend>模型</legend>
+                <ModelCombobox
+                  label="模型 ID"
+                  ariaLabel={dialog.mode === "add" ? "新模型 ID" : "编辑模型 ID"}
+                  placeholder="claude-* 或自定义模型名"
+                  value={dialog.draft.model}
+                  options={modelOptions}
+                  onChange={(value) => updateDraft("model", value)}
+                  action={{ label: "获取模型列表", busy: modelFetch.busy, disabled, onClick: () => void loadModels() }}
+                  hint={modelFetch.message ?? "填好地址和 Key 后可获取列表"}
+                />
+                <ModelCombobox
+                  label="备用模型"
+                  ariaLabel={dialog.mode === "add" ? "新备用模型" : "编辑备用模型"}
+                  placeholder="可选"
+                  dropUp
+                  value={dialog.draft.fallbackModel}
+                  options={modelOptions}
+                  onChange={(value) => updateDraft("fallbackModel", value)}
+                  hint="同一地址和密钥，由 SDK 调度"
+                />
+                </fieldset>
+                <ModelReliability draft={dialog.draft} profiles={settings.modelProfiles} disabled={disabled}
+                  editing={dialog.mode==="edit"?dialog.profileId:undefined} select={id=>updateDraft("failoverId",id)} />
               </div>
 
               <footer className="add-profile-actions">

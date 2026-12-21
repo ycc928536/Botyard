@@ -27,10 +27,20 @@ const defaultWorkspaceState: WorkspaceState = {
       expandedFiles: false,
       status: "idle"
     }
-  }
+  },
+  taskRunsById: {}
 };
 
 describe("workspace store", () => {
+  it("restores transcript authors and accepts older messages without authors", () => {
+    const thread = defaultWorkspaceState.activeThreadId;
+    const run = defaultWorkspaceState.runStateByThread[thread];
+    const restored = normalizeWorkspaceState({ runStateByThread: { [thread]: {
+      ...run, transcript: [{ id: "a", text: "hello", author: "Reviewer" }, { id: "b", text: "legacy" }]
+    } } }, defaultWorkspaceState);
+    expect(restored.runStateByThread[thread].transcript.map(item => item.author)).toEqual(["Reviewer", undefined]);
+  });
+
   beforeEach(() => {
     invokeMock.mockReset();
     localStorage.clear();
@@ -116,4 +126,125 @@ describe("workspace store", () => {
     expect(state.activeThreadId).toBe("thread-1");
     expect(state.runStateByThread["thread-1"].status).toBe("idle");
   });
+
+  it("preserves untouched queue entries but never replays interrupted work or stale approvals", () => {
+    const state = normalizeWorkspaceState({
+      ...defaultWorkspaceState,
+      chats:[{id:"waiting",title:"waiting",age:"",status:"idle"}],
+      taskRunsById: {
+        "run-queued": {
+          id: "run-queued",
+          threadId: "waiting",
+          prompt: "queued work",
+          cwd: "/tmp/default",
+          sessionId: "session-queued",
+          status: "queued",
+          createdAt: 1
+        },
+        "run-interrupted": {
+          id: "run-interrupted",
+          threadId: "thread-default",
+          prompt: "interrupted work",
+          status: "running",
+          createdAt: 2,
+          startedAt: 3
+        }
+      }
+    }, defaultWorkspaceState);
+
+    expect(state.taskRunsById["run-queued"]).toMatchObject({
+      status: "queued",
+      prompt: "queued work",
+      sessionId: "session-queued"
+    });
+    expect(state.taskRunsById["run-interrupted"]).toMatchObject({status:"error", interrupted:true, startedAt:3});
+    const previous = state.runStateByThread["thread-default"];
+    const restored=normalizeWorkspaceState({...state, taskRunsById:{ "run-interrupted":state.taskRunsById["run-interrupted"] },
+      runStateByThread:{"thread-default":{...previous,status:"running",pendingApprovalId:"old"}}},defaultWorkspaceState);
+    expect(restored.runStateByThread["thread-default"].status).toBe("error");
+    expect(restored.runStateByThread["thread-default"].pendingApprovalId).toBeUndefined();
+  });
+
+  it("preserves an isolated thread workspace and branch", () => {
+    const state = normalizeWorkspaceState({
+      ...defaultWorkspaceState,
+      projects: [{
+        ...defaultWorkspaceState.projects[0],
+        threads: [{
+          id: "thread-isolated",
+          title: "隔离任务",
+          age: "刚刚",
+          status: "active",
+          cwd: "/tmp/codebench/worktrees/task-1",
+          branch: "codebench/task-task-1",
+          workspaceMode: "isolated"
+        }]
+      }],
+      activeThreadId: "thread-isolated",
+      runStateByThread: {}
+    }, defaultWorkspaceState);
+
+    expect(state.projects[0].threads[0]).toMatchObject({
+      cwd: "/tmp/codebench/worktrees/task-1",
+      branch: "codebench/task-task-1",
+      workspaceMode: "isolated"
+    });
+  });
+});
+
+it("migrates bot and team chats once and cancels tasks tied to their old workspace", () => {
+  const source = defaultWorkspaceState.projects[0];
+  const bot = { ...source.threads[0], botMain: true, botId: "bot" };
+  const group = { ...source.threads[0], id: "team", workspaceMode: "isolated" as const, cwd: "/old", team: {
+    name: "Team", coordinatorId: "a", memberIds: ["a", "b"], mode: "auto" as const, allowTemporary: false, goal: "", memory: ""
+  } };
+  const restored = normalizeWorkspaceState({
+    projects: [{ ...source, threads: [bot, group] }],
+    activeThreadId: bot.id,
+    runStateByThread: { [bot.id]: {
+      ...defaultWorkspaceState.runStateByThread[bot.id], sessionId: "old",
+      transcript: [{ id: "a", text: "preserved" }]
+    } },
+    taskRunsById: { stale: { id: "stale", threadId: bot.id, status: "queued", prompt: "task", createdAt: 1 } }
+  }, defaultWorkspaceState);
+  expect(restored.activeThreadId).toBe(bot.id);
+  expect(restored.chats?.map(chat => chat.projectId)).toEqual([source.id, undefined]);
+  expect(restored.chats?.[1].cwd).toBeUndefined();
+  expect(restored.projects[0].threads).toHaveLength(1);
+  expect(restored.projects[0].threads[0].id).not.toBe(bot.id);
+  expect(restored.taskRunsById.stale.status).toBe("cancelled");
+  expect(restored.runStateByThread[bot.id].sessionId).toBeUndefined();
+  const again = normalizeWorkspaceState(JSON.parse(JSON.stringify(restored)), defaultWorkspaceState);
+  expect(again.chats).toHaveLength(2);
+  expect(again.runStateByThread[bot.id].transcript.map(message => message.text)).toEqual(["preserved", expect.any(String)]);
+});
+
+it("supports standalone root chats with no projects and preserves valid sessions", () => {
+  const thread = defaultWorkspaceState.projects[0].threads[0];
+  const restored = normalizeWorkspaceState({
+    chats: [thread], projects: [],
+    runStateByThread: { [thread.id]: { ...defaultWorkspaceState.runStateByThread[thread.id], sessionId: "current" } }
+  }, defaultWorkspaceState);
+  expect(restored.projects).toHaveLength(0);
+  expect(restored.activeThreadId).toBe(thread.id);
+  expect(restored.runStateByThread[thread.id].sessionId).toBe("current");
+});
+
+it("does not ask to repeat a completed turn interrupted only during local Git inspection",()=>{
+  const id="thread-default";
+  const state=normalizeWorkspaceState({...defaultWorkspaceState,
+    runStateByThread:{[id]:{...defaultWorkspaceState.runStateByThread[id],status:"complete"}},
+    taskRunsById:{a:{id:"a",threadId:id,prompt:"do",status:"running",createdAt:1}}
+  },defaultWorkspaceState);
+  expect(state.taskRunsById.a.status).toBe("complete");
+  expect(state.taskRunsById.a.interrupted).toBeUndefined();
+});
+
+it("blocks execution on desktop if the database could still contain the old queue",async()=>{
+  const previous=window.__TAURI_INTERNALS__;
+  window.__TAURI_INTERNALS__={};
+  try {
+    invokeMock.mockRejectedValueOnce(Error("disk full"));
+    await expect(persistWorkspaceState(defaultWorkspaceState)).rejects.toThrow("无法保存任务进度");
+  } finally {window.__TAURI_INTERNALS__=previous;}
 });

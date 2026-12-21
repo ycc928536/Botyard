@@ -1,18 +1,18 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Codebench",
+  "productName": "AgentMatrix",
   "version": "0.1.0",
   "identifier": "dev.matrixy.codebench",
   "build": {
-    "beforeDevCommand": "pnpm --filter @app/desktop dev",
+    "beforeDevCommand": "pnpm --filter @app/agent-sidecar build && pnpm --filter @app/desktop dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm --filter @app/desktop build",
+    "beforeBuildCommand": "pnpm --filter @app/agent-sidecar build && pnpm --filter @app/desktop build",
     "frontendDist": "../apps/desktop/dist"
   },
   "app": {
     "windows": [
       {
-        "title": "Codebench",
+        "title": "AgentMatrix",
         "width": 1280,
         "height": 820,
         "minWidth": 960,
@@ -25,27 +25,33 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app"],
+    "targets": [
+      "app"
+    ],
     "externalBin": [
       "bin/agent-sidecar",
       "bin/node"
     ],
     "resources": {
-      "../apps/agent-sidecar/dist/index.js": "sidecar/app/index.js",
-      "../apps/agent-sidecar/dist/runner.js": "sidecar/app/runner.js",
-      "../node_modules/.pnpm/@anthropic-ai+claude-agent-sdk@0.3.201_@anthropic-ai+sdk@0.110.0_zod@4.4.3__@modelconte_448e7c98f2cc2f9bb9993ca07ac020ba/node_modules/@anthropic-ai/claude-agent-sdk/": "sidecar/node_modules/@anthropic-ai/claude-agent-sdk/",
-      "../node_modules/.pnpm/@anthropic-ai+sdk@0.110.0_zod@4.4.3/node_modules/@anthropic-ai/sdk/": "sidecar/node_modules/@anthropic-ai/sdk/",
+      "icons/Assets.car": "Assets.car",
+      "../apps/agent-sidecar/dist/sidecar.mjs": "sidecar/app/sidecar.mjs",
+      "../node_modules/.pnpm/@anthropic-ai+claude-agent-sdk@0.3.201_@anthropic-ai+sdk@0.110.0_zod@4.4.3__@modelconte_448e7c98f2cc2f9bb9993ca07ac020ba/node_modules/@anthropic-ai/claude-agent-sdk/package.json": "sidecar/node_modules/@anthropic-ai/claude-agent-sdk/package.json",
+      "../node_modules/.pnpm/@anthropic-ai+claude-agent-sdk@0.3.201_@anthropic-ai+sdk@0.110.0_zod@4.4.3__@modelconte_448e7c98f2cc2f9bb9993ca07ac020ba/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs": "sidecar/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs",
+      "../node_modules/.pnpm/@anthropic-ai+claude-agent-sdk@0.3.201_@anthropic-ai+sdk@0.110.0_zod@4.4.3__@modelconte_448e7c98f2cc2f9bb9993ca07ac020ba/node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md": "sidecar/node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md",
+      "../node_modules/.pnpm/@anthropic-ai+claude-agent-sdk@0.3.201_@anthropic-ai+sdk@0.110.0_zod@4.4.3__@modelconte_448e7c98f2cc2f9bb9993ca07ac020ba/node_modules/@anthropic-ai/claude-agent-sdk/README.md": "sidecar/node_modules/@anthropic-ai/claude-agent-sdk/README.md",
       "../node_modules/.pnpm/@anthropic-ai+claude-agent-sdk-darwin-arm64@0.3.201/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/": "sidecar/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/",
-      "../node_modules/.pnpm/@modelcontextprotocol+sdk@1.29.0_zod@4.4.3/node_modules/@modelcontextprotocol/sdk/": "sidecar/node_modules/@modelcontextprotocol/sdk/",
-      "../node_modules/.pnpm/zod@4.4.3/node_modules/zod/": "sidecar/node_modules/zod/"
+      "../apps/agent-sidecar/node_modules/zod/LICENSE": "sidecar/licenses/zod-LICENSE"
     },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
-      "icons/icon.icns",
+      "icons/AgentMatrix.icns",
       "icons/icon.ico",
       "icons/icon.png"
-    ]
+    ],
+    "macOS": {
+      "entitlements": "entitlements.plist"
+    }
   }
 }

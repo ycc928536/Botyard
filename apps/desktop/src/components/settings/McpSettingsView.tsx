@@ -77,7 +77,7 @@ export function McpSettingsView({
         <div className="settings-form-grid mcp-form-grid">
           <label className="settings-field">
             <span>名称</span>
-            <input aria-label="MCP 名称" disabled={disabled} value={draft.name} onChange={(event) => onDraftChange("name", event.target.value)} />
+            <input aria-label="MCP 名称" disabled={disabled} placeholder="例如 filesystem" value={draft.name} onChange={(event) => onDraftChange("name", event.target.value)} />
           </label>
           <label className="settings-field">
             <span>可执行命令</span>
@@ -89,24 +89,26 @@ export function McpSettingsView({
               onChange={(event) => onDraftChange("command", event.target.value)}
             />
           </label>
-          <label className="settings-field wide">
-            <span>启动参数</span>
+        </div>
+        <div className="mcp-dual-textarea-grid">
+          <label className="settings-field">
+            <span>启动参数（每行一个）</span>
             <textarea
               aria-label="MCP 启动参数"
               className="mcp-args-textarea"
               disabled={disabled}
-              placeholder={"每行一个参数\n-y\n@modelcontextprotocol/server-filesystem\n/tmp/project"}
+              placeholder={"-y\n@modelcontextprotocol/server-filesystem\n/tmp/project"}
               rows={4}
               value={draft.args}
               onChange={(event) => onDraftChange("args", event.target.value)}
             />
           </label>
-          <label className="settings-field wide">
-            <span>环境变量</span>
+          <label className="settings-field">
+            <span>环境变量（KEY=VALUE）</span>
             <textarea
               aria-label="MCP 环境变量"
               disabled={disabled}
-              placeholder={"每行一个 KEY=VALUE\nROOT=/Users/matrixy/project"}
+              placeholder={"ROOT=/Users/matrixy/project\nAPI_TOKEN=..."}
               rows={4}
               value={draft.env}
               onChange={(event) => onDraftChange("env", event.target.value)}

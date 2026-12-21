@@ -1,4 +1,5 @@
 import type { McpServerConfig } from "../types/app";
+import type { ClaudeMcpServerConfig } from "@app/protocol";
 
 /**
  * Parse a command line string into { command, args } with quote support.
@@ -42,9 +43,6 @@ export function parseMcpCommandLine(commandLine: string): { command: string; arg
 
   return parts.length > 0 ? { command: parts[0], args: parts.slice(1) } : undefined;
 }
-
-/** Alias kept for backward compatibility with App.tsx callers. */
-export const parseMcpCommand = parseMcpCommandLine;
 
 export function quoteCommandPart(value: string): string {
   if (!value) return "\"\"";
@@ -93,8 +91,8 @@ export function invalidEnvLines(envText: string): string[] {
 
 export function mcpServersForSdk(
   servers: McpServerConfig[]
-): Record<string, { type: "stdio"; command: string; args?: string[]; env?: Record<string, string> }> | undefined {
-  const entries = servers.flatMap((server): Array<[string, { type: "stdio"; command: string; args?: string[]; env?: Record<string, string> }]> => {
+): Record<string, ClaudeMcpServerConfig> | undefined {
+  const entries = servers.flatMap((server): Array<[string, ClaudeMcpServerConfig]> => {
     if (!server.enabled) return [];
     const parsedCommand = parseMcpCommandLine(server.command);
     if (!parsedCommand) return [];

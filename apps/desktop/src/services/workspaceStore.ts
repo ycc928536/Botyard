@@ -1,33 +1,117 @@
+import { validRecovery } from "../utils/teamRecovery";
+import { resetChatContext } from "../utils/projectActions";
+import { normalizeTeam } from "../utils/team";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   ApprovalState,
-  ChangedFile,
-  GitFilePatch,
   Project,
   RunState,
   RunStatus,
+  TaskRun,
+  TaskRunStatus,
   ThreadItem,
   ThreadStatus,
+  ToolCall,
   TranscriptItem,
   WorkspaceState
 } from "../types/app";
+import { normalizeChangedFiles, normalizeGitFilePatch } from "../utils/changedFiles";
 
 const WORKSPACE_STATE_STORAGE_KEY = "codebench.workspaceState";
 
 export function normalizeWorkspaceState(parsed: Partial<WorkspaceState>, defaults: WorkspaceState): WorkspaceState {
-  const projects = normalizeProjects(parsed.projects, defaults.projects);
-  const threadIds = new Set(projects.flatMap((project) => project.threads.map((thread) => thread.id)));
-  const fallbackThreadId = projects[0]?.threads[0]?.id ?? defaults.activeThreadId;
+  const roots = normalizeThreads(parsed.chats);
+  const source = normalizeProjects(parsed.projects, roots.length || (Array.isArray(parsed.projects) && !parsed.projects.length && parsed.activeThreadId === "") ? [] : defaults.projects);
+  const available = new Set(source.filter(project => !project.archived).map(project => project.id));
+  const migrated = new Set<string>();
+  const chatsById = new Map<string, ThreadItem>();
+  const usedIds = new Set(source.flatMap(project => project.threads.map(thread => thread.id)));
+  for (const chat of roots) {
+    usedIds.add(chat.id);
+    if ((chat.projectId && !available.has(chat.projectId)) || chat.workspaceMode === "isolated") {
+      migrated.add(chat.id);
+      chatsById.set(chat.id, { ...chat, projectId: undefined });
+    } else {
+      chatsById.set(chat.id, chat);
+    }
+  }
+
+  const projects = source.map(project => {
+    const threads = project.threads.filter(thread => {
+      if (!thread.team && !thread.botMain) return !chatsById.has(thread.id);
+      if (!chatsById.has(thread.id)) {
+        const projectId = project.archived || thread.workspaceMode === "isolated" ? undefined : project.id;
+        chatsById.set(thread.id, { ...thread, projectId });
+        migrated.add(thread.id);
+      }
+      return false;
+    });
+    if (!threads.length) {
+      let id = `thread-${project.id}-default`;
+      while (usedIds.has(id)) id += "-new";
+      usedIds.add(id);
+      threads.push({ id, title: "新对话", age: "刚刚", status: "active" });
+    }
+    const lastThreadId = threads.some(thread => thread.id === project.lastThreadId) ? project.lastThreadId : undefined;
+    return { ...project, threads, lastThreadId };
+  });
+  const chats = [...chatsById.values()];
+  const threadIds = new Set(projects.flatMap(project => project.threads.map(thread => thread.id)));
+  const visibleIds = new Set(projects.filter(project => !project.archived).flatMap(project => project.threads.map(thread => thread.id)));
+  for (const chat of chats) {
+    threadIds.add(chat.id);
+    visibleIds.add(chat.id);
+  }
+  const fallbackThreadId = visibleIds.values().next().value ?? "";
   const activeThreadId =
-    typeof parsed.activeThreadId === "string" && threadIds.has(parsed.activeThreadId)
+    typeof parsed.activeThreadId === "string" && visibleIds.has(parsed.activeThreadId)
       ? parsed.activeThreadId
       : fallbackThreadId;
   const runStateByThread = normalizeRunStateByThread(parsed.runStateByThread, defaults.runStateByThread, threadIds);
+  for (const [index, chat] of chats.entries()) {
+    if (!migrated.has(chat.id)) continue;
+    const reset = resetChatContext(chat, runStateByThread[chat.id]);
+    chats[index] = reset.chat;
+    runStateByThread[chat.id] = reset.run;
+  }
+  const taskRunsById = normalizeTaskRuns(parsed.taskRunsById, threadIds);
+  const latest = new Map<string,TaskRun>();
+  for (const task of Object.values(taskRunsById)) {
+    if ((latest.get(task.threadId)?.createdAt ?? -Infinity)<task.createdAt) latest.set(task.threadId,task);
+  }
+  for (const task of latest.values()) {
+    if (!task.interrupted || migrated.has(task.threadId)) continue;
+    const run=runStateByThread[task.threadId];
+    // A provider result may have arrived just before shutdown, during post-run Git inspection.
+    if (run.status==="complete" && !task.teamRecovery && !task.recoveryBlocked &&
+        parsed.taskRunsById?.[task.id]?.status==="running") {
+      task.status="complete";
+      delete task.interrupted;
+      delete task.error;
+      continue;
+    }
+    runStateByThread[task.threadId]={...run,status:"error",error:task.error,pendingApprovalId:undefined};
+  }
+  for (const taskRun of Object.values(taskRunsById)) {
+    if (taskRun.status !== "queued") continue;
+    if (migrated.has(taskRun.threadId) || !visibleIds.has(taskRun.threadId) || latest.get(taskRun.threadId)!==taskRun) {
+      taskRun.status = "cancelled";
+      continue;
+    }
+    runStateByThread[taskRun.threadId] = { ...runStateByThread[taskRun.threadId], status: "queued" };
+  }
 
   return {
     projects,
+    chats,
     activeThreadId,
-    runStateByThread
+    runStateByThread,
+    ...(typeof parsed.codexModel === "string" && { codexModel: parsed.codexModel }),
+    ...(typeof parsed.codexEffort === "string" && { codexEffort: parsed.codexEffort }),
+    ...(parsed.drafts && {drafts: Object.fromEntries(Object.entries(parsed.drafts).filter(([id,v]) => threadIds.has(id) && typeof v === "string"))}),
+    ...(parsed.attachments && {attachments: Object.fromEntries(Object.entries(parsed.attachments).filter(([id,v]) => threadIds.has(id) && Array.isArray(v) && v.every(x => typeof x === "string")))}),
+    ...(parsed.outbox && {outbox: Object.fromEntries(Object.entries(parsed.outbox).filter(([id,v]) => threadIds.has(id) && Array.isArray(v) && v.every(x => typeof x?.prompt === "string" && x.prompt.trim())))}),
+    taskRunsById
   };
 }
 
@@ -52,11 +136,23 @@ export async function loadWorkspaceState(defaults: WorkspaceState): Promise<Work
 }
 
 export async function persistWorkspaceState(state: WorkspaceState): Promise<void> {
+  // Live inspector events are transient. Keep them out of workspace snapshots.
+  const persisted: WorkspaceState = {
+    ...state,
+    runStateByThread: Object.fromEntries(
+      Object.entries(state.runStateByThread).map(([id, run]) => [id, { ...run, events: [] }])
+    )
+  };
   try {
-    await invoke("save_workspace_state", { state });
-  } catch {
+    await invoke("save_workspace_state", { state: persisted });
+  } catch (error) {
+    // A stale SQLite queue would shadow the fallback on desktop and replay the task.
+    if (typeof window!=="undefined" && window.__TAURI_INTERNALS__) {
+      throw Error("无法保存任务进度，请检查本地存储后重试。", {cause:error});
+    }
+    console.error("保存工作区状态失败，已回退到本地存储:", error);
     if (typeof window === "undefined") return;
-    window.localStorage.setItem(WORKSPACE_STATE_STORAGE_KEY, JSON.stringify(state));
+    window.localStorage.setItem(WORKSPACE_STATE_STORAGE_KEY, JSON.stringify(persisted));
   }
 }
 
@@ -67,11 +163,15 @@ function normalizeProjects(value: unknown, defaults: Project[]): Project[] {
     if (!project || typeof project !== "object" || Array.isArray(project)) return [];
     const record = project as Partial<Project>;
     const threads = normalizeThreads(record.threads);
-    if (threads.length === 0) return [];
+    if (!threads.length && !Array.isArray(record.threads)) return [];
 
     return [{
       id: typeof record.id === "string" && record.id.trim() ? record.id : `project-${index}`,
-      name: typeof record.name === "string" && record.name.trim() ? record.name : "Untitled Project",
+      ...(typeof record.lastThreadId === "string" && threads.some(thread => thread.id === record.lastThreadId) ? { lastThreadId: record.lastThreadId } : {}),
+      ...(record.archived === true ? { archived: true } : {}),
+      ...(record.pinned === true ? { pinned: true } : {}),
+      name: record.id === "codebench" && record.name === "Codebench" ? "AgentMatrix"
+        : typeof record.name === "string" && record.name.trim() ? record.name : "Untitled Project",
       path: typeof record.path === "string" && record.path.trim() ? record.path : undefined,
       threads
     }];
@@ -91,7 +191,19 @@ function normalizeThreads(value: unknown): ThreadItem[] {
       id: typeof record.id === "string" && record.id.trim() ? record.id : `thread-${index}`,
       title: typeof record.title === "string" && record.title.trim() ? record.title : "新对话",
       age: typeof record.age === "string" && record.age.trim() ? record.age : "刚刚",
-      status: normalizeThreadStatus(record.status)
+      status: normalizeThreadStatus(record.status),
+      team: normalizeTeam(record.team),
+      ...(typeof record.summary === "string" && {summary: record.summary}),
+      ...(typeof record.comparison === "string" && {comparison: record.comparison}),
+      ...(typeof record.groupId === "string" && record.groupId.trim() ? { groupId: record.groupId } : {}),
+      ...(typeof record.projectId === "string" && record.projectId.trim() ? { projectId: record.projectId } : {}),
+      ...(typeof record.contextStart === "string" ? { contextStart: record.contextStart } : {}),
+      ...(record.runtime === "codex" ? { runtime: "codex" as const } : {}),
+      ...(typeof record.botId === "string" && record.botId ? { botId: record.botId } : {}),
+      ...(record.botMain === true && typeof record.botId === "string" && record.botId ? { botMain: true } : {}),
+      ...(typeof record.cwd === "string" ? { cwd: record.cwd } : {}),
+      ...(typeof record.branch === "string" ? { branch: record.branch } : {}),
+      ...(record.workspaceMode === "shared" || record.workspaceMode === "isolated" ? { workspaceMode: record.workspaceMode } : {})
     }];
   });
 }
@@ -120,14 +232,17 @@ function normalizeRunState(value: unknown, fallback?: RunState): RunState {
   const status = normalizeRunStatus(record.status);
 
   return {
+    ...(record.contextUsage && Number.isSafeInteger(record.contextUsage.totalTokens) && record.contextUsage.totalTokens >= 0
+      && Number.isSafeInteger(record.contextUsage.maxTokens) && record.contextUsage.maxTokens > 0
+      && typeof record.contextUsage.model === "string" ? {contextUsage:record.contextUsage} : {}),
     transcript: normalizeTranscript(record.transcript),
     events: Array.isArray(record.events) ? record.events : [],
     changedFiles: normalizeChangedFiles(record.changedFiles),
     approval: normalizeApproval(record.approval),
     expandedFiles: typeof record.expandedFiles === "boolean" ? record.expandedFiles : false,
-    status: status === "running" ? "idle" : status,
+    status: status === "running" || status === "queued" ? "idle" : status,
     error: typeof record.error === "string" ? record.error : undefined,
-    pendingApprovalId: typeof record.pendingApprovalId === "string" ? record.pendingApprovalId : undefined,
+    // Approval IDs belong to the old process and cannot survive a restart.
     selectedPatchPath: typeof record.selectedPatchPath === "string" ? record.selectedPatchPath : undefined,
     selectedPatch: normalizeGitFilePatch(record.selectedPatch),
     selectedPatchError: typeof record.selectedPatchError === "string" ? record.selectedPatchError : undefined,
@@ -135,26 +250,25 @@ function normalizeRunState(value: unknown, fallback?: RunState): RunState {
   };
 }
 
-function normalizeGitFilePatch(value: unknown): GitFilePatch | undefined {
-  if (typeof value === "string") {
-    return { sections: [{ title: "变更", patch: value }] };
-  }
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return undefined;
-  }
-
-  const sections = (value as { sections?: unknown }).sections;
-  if (!Array.isArray(sections)) {
-    return undefined;
-  }
-
+function normalizeToolCall(value: unknown): ToolCall | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (typeof record.id !== "string" || typeof record.name !== "string") return undefined;
+  const text = (key: string) => typeof record[key] === "string" ? record[key] as string : undefined;
+  const count = (key: string) => typeof record[key] === "number" && Number.isFinite(record[key]) ? record[key] as number : undefined;
   return {
-    sections: sections.flatMap((section) => {
-      if (!section || typeof section !== "object" || Array.isArray(section)) return [];
-      const record = section as Record<string, unknown>;
-      if (typeof record.title !== "string" || typeof record.patch !== "string") return [];
-      return [{ title: record.title, patch: record.patch }];
-    })
+    id: record.id,
+    name: record.name,
+    scope: text("scope"), worker: text("worker"),
+    target: text("target"),
+    // "running" is kept; the transcript shows it as interrupted once the run is no longer active.
+    status: record.status === "error" || record.status === "running" ? record.status : "done",
+    output: text("output"),
+    outputTruncated: record.outputTruncated === true || undefined,
+    startedAt: count("startedAt"),
+    endedAt: count("endedAt"),
+    plus: count("plus"),
+    minus: count("minus")
   };
 }
 
@@ -169,35 +283,16 @@ function normalizeTranscript(value: unknown): TranscriptItem[] {
     return [{
       id: typeof record.id === "string" && record.id.trim() ? record.id : `message-${index}`,
       text: record.text,
+      author: typeof record.author === "string" ? record.author.trim() || undefined : undefined,
       contextReferences: Array.isArray(record.contextReferences)
         ? record.contextReferences.filter((reference): reference is string => typeof reference === "string")
         : undefined,
-      tone: record.tone === "normal" || record.tone === "subtle" || record.tone === "tool" || record.tone === "error" || record.tone === "user"
+      tone: record.tone === "team-notice" || record.tone === "normal" || record.tone === "subtle" || record.tone === "tool" || record.tone === "error" || record.tone === "user"
         ? record.tone
-        : undefined
+        : undefined,
+      tool: record.tone === "tool" ? normalizeToolCall(record.tool) : undefined
     }];
   });
-}
-
-function normalizeChangedFiles(value: unknown): ChangedFile[] {
-  if (!Array.isArray(value)) return [];
-
-  return value.flatMap((file): ChangedFile[] => {
-    if (!file || typeof file !== "object" || Array.isArray(file)) return [];
-    const record = file as Partial<ChangedFile>;
-    if (typeof record.path !== "string") return [];
-
-    return [{
-      path: record.path,
-      plus: typeof record.plus === "number" ? record.plus : 0,
-      minus: typeof record.minus === "number" ? record.minus : 0,
-      ...(isChangedFileStatus(record.status) ? { status: record.status } : {})
-    }];
-  });
-}
-
-function isChangedFileStatus(value: unknown): value is ChangedFile["status"] {
-  return value === "unstaged" || value === "staged" || value === "mixed" || value === "untracked";
 }
 
 function emptyRunState(): RunState {
@@ -219,7 +314,52 @@ function normalizeThreadStatus(value: unknown): ThreadStatus {
 }
 
 function normalizeRunStatus(value: unknown): RunStatus {
-  return value === "running" || value === "complete" || value === "cancelled" || value === "error" || value === "idle" ? value : "idle";
+  return value === "queued" || value === "running" || value === "complete" || value === "cancelled" || value === "error" || value === "idle" ? value : "idle";
+}
+
+function normalizeTaskRuns(value: unknown, threadIds: Set<string>): Record<string, TaskRun> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+
+  return Object.entries(value as Record<string, unknown>).reduce<Record<string, TaskRun>>((runs, [id, value]) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return runs;
+    const record = value as Partial<TaskRun>;
+    if (!id.trim() || record.id !== id || typeof record.threadId !== "string" || !threadIds.has(record.threadId)) return runs;
+    const createdAt = record.createdAt;
+    if (typeof record.prompt !== "string" || !record.prompt.trim() || typeof createdAt !== "number" || !Number.isFinite(createdAt)) return runs;
+    const status = normalizeTaskRunStatus(record.status);
+    const saved=record.teamRecovery;
+    const corrupt=saved!==undefined && !validRecovery(saved);
+    const interrupted = status==="running" || (status==="complete" && saved?.pending) ||
+      (status==="queued" && (corrupt || !!saved || !!record.resumedFrom || record.startedAt!==undefined));
+    runs[id] = {
+      id,
+      threadId: record.threadId,
+      prompt: record.prompt,
+      ...(typeof record.checkpoint === "string" && {checkpoint: record.checkpoint}),
+      ...(typeof record.checkpointError === "string" && {checkpointError: record.checkpointError}),
+      ...(typeof record.botId === "string" && record.botId ? { botId: record.botId } : {}),
+      ...(typeof record.cwd === "string" && record.cwd.trim() ? { cwd: record.cwd } : {}),
+      ...(typeof record.sessionId === "string" && record.sessionId.trim() ? { sessionId: record.sessionId } : {}),
+      ...(typeof record.resumedFrom==="string" && {resumedFrom:record.resumedFrom}),
+      ...(saved && !corrupt && {teamRecovery:saved}),
+      ...((record.recoveryBlocked===true || corrupt) && {recoveryBlocked:true}),
+      ...((interrupted || record.interrupted===true) && {interrupted:true}),
+      status: interrupted ? "error" : status,
+      createdAt,
+      ...(typeof record.startedAt === "number" && Number.isFinite(record.startedAt) ? { startedAt: record.startedAt } : {}),
+      ...(typeof record.completedAt === "number" && Number.isFinite(record.completedAt) ? { completedAt: record.completedAt } : {}),
+      ...(interrupted ? {error:corrupt ? "进度记录不完整，请核对后重试。" :
+        saved?.pending ? "分工待确认，尚未执行。" : "上次运行中断，未自动重跑。"} :
+        typeof record.error === "string" ? { error: record.error } : {})
+    };
+    return runs;
+  }, {});
+}
+
+function normalizeTaskRunStatus(value: unknown): TaskRunStatus {
+  return value === "queued" || value === "running" || value === "complete" || value === "cancelled" || value === "error"
+    ? value
+    : "error";
 }
 
 function normalizeApproval(value: unknown): ApprovalState {

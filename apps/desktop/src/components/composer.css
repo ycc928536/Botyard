@@ -1,0 +1,431 @@
+form.composer {
+  container-type: inline-size;
+  grid-template-columns: minmax(0, 1fr);
+  border-radius: 16px;
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-sm);
+  background: var(--surface-bg);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+form.composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent-color) 45%, var(--border-strong));
+  box-shadow: var(--shadow-sm);
+}
+
+form.composer textarea {
+  min-height: 0;
+  max-height: min(40vh, 280px);
+  padding: 14px 16px 6px;
+  line-height: 1.55;
+  font-size: 14.5px;
+  color: var(--text-primary);
+  border-radius: 16px 16px 0 0;
+}
+
+form.composer textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+/* ============================================================
+ * Composer Toolbar (Unified 30px Ghost/Pill Controls)
+ * ============================================================ */
+
+form.composer .composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px 9px;
+  border: 0;
+  background: transparent;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+form.composer .composer-left,
+form.composer .composer-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+form.composer .composer-right {
+  margin-left: auto;
+  flex: 0 1 auto;
+  justify-content: flex-end;
+}
+
+/* Attachment icon button */
+form.composer .context-trigger {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+form.composer .context-trigger:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+form.composer .context-trigger svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Project picker (custom-styled select, no native macOS double-chevron) */
+form.composer .chat-project-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: min(176px, 24vw);
+  border-radius: 8px;
+  color: var(--text-secondary);
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+form.composer .chat-project-wrap[data-linked="true"] {
+  color: var(--text-primary);
+}
+
+form.composer .chat-project-wrap:hover:not(:has(select:disabled)) {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+form.composer .chat-project-icon {
+  position: absolute;
+  left: 8px;
+  pointer-events: none;
+  color: var(--text-secondary);
+}
+
+form.composer .chat-project-chevron {
+  position: absolute;
+  right: 7px;
+  pointer-events: none;
+  color: var(--text-muted);
+}
+
+form.composer select.chat-project {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 22px 0 26px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+form.composer select.chat-project:hover,
+form.composer select.chat-project:focus {
+  border-color: transparent;
+}
+
+form.composer select.chat-project:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
+form.composer select.chat-project option {
+  background: var(--surface-bg);
+  color: var(--text-primary);
+}
+
+/* Permission mode & Model selector */
+form.composer .approval-mode,
+form.composer .model-summary {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  min-height: 30px;
+  gap: 5px;
+  border: 0 !important;
+  border-radius: 8px !important;
+  padding: 0 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary) !important;
+  background: transparent !important;
+}
+
+form.composer .approval-mode svg:last-child,
+form.composer .model-summary svg:last-child {
+  flex: none;
+  color: var(--text-muted);
+}
+
+form.composer .approval-mode:is(:hover, [aria-expanded="true"]):not(:disabled),
+form.composer .model-summary:hover:not(:disabled) {
+  background: var(--surface-hover) !important;
+  color: var(--text-primary) !important;
+}
+
+form.composer .model-summary {
+  min-width: 0;
+  max-width: 220px;
+  padding: 0 9px;
+}
+
+form.composer .model-summary span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Context usage indicator on the right */
+form.composer .context-launcher .wb-launch {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+form.composer .context-launcher .wb-launch:hover,
+form.composer .context-launcher .wb-launch[aria-expanded="true"] {
+  background: var(--surface-hover);
+  color: var(--text-secondary);
+}
+
+form.composer .context-launcher .wb-launch.context-high {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+form.composer .composer-right .context-popover {
+  left: auto;
+  right: 0;
+}
+
+form.composer .composer-sep {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--border-color);
+}
+
+/* Permission dropdown menu */
+form.composer .permission-menu {
+  max-height: min(38vh, 300px);
+  overflow-y: auto;
+  width: 188px;
+  border-radius: 12px;
+}
+
+form.composer .permission-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+form.composer button:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
+form.composer .permission-menu button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Send & Stop circular action buttons */
+form.composer .composer-stop,
+form.composer .send-button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin-left: 3px;
+  border-radius: 50%;
+}
+
+form.composer .send-button svg {
+  width: 17px;
+  height: 17px;
+}
+
+form.composer .composer-stop {
+  background: var(--text-primary);
+  color: var(--surface-bg);
+}
+
+form.composer .composer-stop:hover {
+  opacity: 0.85;
+}
+
+.composer-stop > span {
+  width: 11px;
+  height: 11px;
+  background: currentColor;
+  border-radius: 3px;
+}
+
+.composer-hint {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  margin-right: 4px;
+  white-space: nowrap;
+}
+
+/* Attached file chips */
+form.composer .composer-context-list {
+  max-height: clamp(46px, 13vh, 88px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px 14px 0;
+  gap: 6px;
+}
+
+form.composer .composer-context-chip {
+  width: fit-content;
+  max-width: min(230px, 100%);
+  grid-template-columns: 14px minmax(0, 1fr) 22px;
+  padding: 3px 4px 3px 9px;
+  gap: 6px;
+  border-radius: 8px;
+  color: var(--text-secondary);
+}
+
+form.composer .composer-context-chip strong {
+  font-weight: 500;
+}
+
+form.composer .composer-context-chip button {
+  padding: 0;
+}
+
+@container (max-width: 570px) {
+  .composer-hint {
+    display: none;
+  }
+}
+
+@container (max-width: 420px) {
+  form.composer .composer-left,
+  form.composer .composer-right {
+    gap: 2px;
+  }
+
+  form.composer .approval-mode svg:first-child,
+  form.composer .composer-sep {
+    display: none;
+  }
+
+  form.composer .model-summary {
+    padding-inline: 6px;
+    font-size: 12px;
+  }
+
+  form.composer .permission-menu {
+    left: -32px;
+  }
+}
+
+/* One-off notice offering to move legacy project notes into CLAUDE.md. */
+.notes-migration {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--surface-muted);
+  font-size: 13px;
+}
+
+.notes-migration p {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.notes-migration .notes-migration-error {
+  color: var(--danger);
+}
+
+.notes-migration div {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.notes-migration button {
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 5px 11px;
+  font: inherit;
+  color: inherit;
+  background: var(--surface-bg);
+  cursor: pointer;
+}
+
+.notes-migration button:first-child {
+  background: var(--accent-color);
+  color: var(--accent-contrast);
+  border-color: transparent;
+}
+
+form.composer .group-mentions {
+  display: grid;
+  max-height: min(236px, 40vh);
+  overflow-y: auto;
+  margin: 0 10px 6px;
+  padding: 4px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--surface-bg);
+}
+
+form.composer .group-mentions button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+form.composer .group-mentions button:hover,
+form.composer .group-mentions [aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-color);
+}
+
+.group-mentions small {
+  margin-left: auto;
+  color: var(--text-secondary);
+}

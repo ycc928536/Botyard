@@ -1,0 +1,191 @@
+/* Group chat: members speak in left-aligned bubbles with avatars, system notes become centred chips. */
+.group-chat .agent-line:not(.user, .tool, .error, .subtle, .approval-notice) {
+  width: fit-content;
+  max-width: min(720px, 86%);
+  margin-left: calc((100% - min(820px, 100%)) / 2);
+  padding: 10px 14px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px 16px 16px 16px;
+  background: var(--surface-muted);
+  box-shadow: none;
+}
+.group-chat .agent-line .reply-author { margin-bottom: 6px; font-size: 12px; color: var(--text-secondary); }
+.group-chat .agent-line .reply-author > span { width: 26px; height: 26px; border-radius: 50%; font-size: 13px; }
+.group-chat .agent-line.subtle {
+  width: fit-content;
+  max-width: 80%;
+  margin: 12px auto 0;
+  padding: 3px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--surface-muted);
+  box-shadow: none;
+  font-size: 12px;
+  text-align: center;
+  white-space: pre-wrap;
+}
+
+.group-chat .foldable.folded { position: relative; max-height: 6.5em; overflow: hidden; }
+.group-chat .foldable.folded::after {
+  content: ""; position: absolute; inset: auto 0 0; height: 2.5em;
+  background: linear-gradient(transparent, var(--surface-muted));
+}
+.group-chat .fold-toggle {
+  margin-top: 4px; padding: 2px 8px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--accent-color); font: inherit; font-size: 12px; cursor: pointer;
+}
+.group-chat .fold-toggle:hover { background: var(--surface-hover); }
+
+.group-chat .agent-line.subtle { text-align: left; }
+.group-chat .agent-line.subtle ul { margin: 4px 0 0; padding-left: 18px; }
+.group-chat .agent-line.subtle p { margin: 0; }
+
+.team-panel, .team-plan {
+  flex: none;
+  min-width: 0;
+  background: var(--surface-bg);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.team-panel {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 6px clamp(12px, 2vw, 26px);
+  border-bottom: 1px solid var(--border-color);
+  max-height: 25vh;
+  overflow: auto;
+}
+
+.team-panel button, .team-plan button {
+  padding: 5px 8px;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-radius: var(--radius-sm);
+  font: inherit;
+}
+
+.team-panel button:disabled, .team-plan button:disabled { opacity: .55; }
+.team-panel button:enabled:hover, .team-plan button:enabled:hover { background: var(--surface-hover); }
+.team-disclosure, .team-roles, .team-plan-toggle, .team-decisions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.team-disclosure, .team-plan-toggle { white-space: nowrap; }
+.team-disclosure strong, .team-plan-toggle strong, .team-steps b { color: var(--text-primary); font-weight: 600; }
+.team-disclosure[aria-expanded=false] svg, .team-plan-toggle[aria-expanded=false] svg { transform: rotate(-90deg); }
+.team-panel [role=status] { order: 1; margin-left: auto; color: var(--accent-color); font-variant-numeric: tabular-nums; }
+.team-roles {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: thin;
+}
+.team-roles > span, .team-roles button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+.team-roles button { background: var(--accent-soft); color: var(--accent-color); }
+.team-roles small { font-size: 11px; }
+.team-avatar { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-size: 11px; }
+
+.team-plan {
+  margin: 0 0 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  box-shadow: var(--shadow-xs);
+  overflow: hidden;
+}
+.team-plan .team-plan-toggle {
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 9px;
+  text-align: left;
+}
+.team-plan-toggle small { min-width: 0; text-overflow: ellipsis; overflow: hidden; font-size: 12px; }
+.team-plan-toggle span { margin-left: auto; font-variant-numeric: tabular-nums; }
+.team-plan[data-phase=waiting] .team-plan-toggle strong { color: var(--accent-color); }
+.team-steps {
+  margin: 0;
+  padding: 4px 14px;
+  list-style: none;
+  max-height: min(30vh, 270px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--border-color);
+}
+.team-steps li { display: flex; gap: 10px; padding: 7px 0; line-height: 1.6; overflow-wrap: anywhere; }
+.team-steps li > span {
+  flex: none;
+  height: 20px;
+  width: 20px;
+  text-align: center;
+  border-radius: 50%;
+  background: var(--surface-muted);
+  font-variant-numeric: tabular-nums;
+}
+.team-steps li[aria-current] > span { background: var(--accent-soft); color: var(--accent-color); }
+.team-steps li[aria-current] b { color: var(--accent-color); }
+.team-steps li[data-complete=true] > span { background: var(--success-soft); color: var(--success); }
+.team-step-task { margin-left: 8px; white-space: pre-wrap; }
+.team-steps summary { cursor: pointer; color: var(--accent-color); }
+.team-decisions { justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border-color); background: var(--surface-muted); }
+.team-plan .team-decisions button { height: 30px; padding: 0 12px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--surface-bg); color: var(--text-primary); font-weight: 500; }
+.team-plan .team-decisions button:enabled:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+.team-plan .team-decisions button:last-child { border-color: transparent; color: var(--accent-contrast); background: var(--accent-color); font-weight: 600; }
+.team-plan .team-decisions button:last-child:enabled:hover { background: color-mix(in srgb, var(--accent-color) 88%, #000); filter: none; }
+.group-sessions { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.group-sessions select {
+  -webkit-appearance: none;
+  appearance: none;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  height: 28px;
+  max-width: min(22vw, 180px);
+  padding: 0 24px 0 9px;
+  background-color: var(--surface-muted);
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-secondary) 50%),
+    linear-gradient(135deg, var(--text-secondary) 50%, transparent 50%);
+  background-position: calc(100% - 13px) 50%, calc(100% - 8px) 50%;
+  background-size: 4.5px 4.5px, 4.5px 4.5px;
+  background-repeat: no-repeat;
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.group-sessions select:hover { border-color: var(--border-strong); }
+.group-sessions select option { background: var(--surface-bg); color: var(--text-primary); }
+.group-sessions button { color: var(--accent-color); white-space: nowrap; cursor: pointer; }
+
+/* Stacked member avatars in the collapsed header; sessions switch from the title bar. */
+.avatar-stack { display: inline-flex; flex: none; }
+.avatar-stack-item {
+  width: 22px; height: 22px; display: grid; place-items: center; flex: none; margin-left: -6px;
+  border: 2px solid var(--surface-bg); border-radius: 50%; font-size: 10.5px; font-weight: 600;
+}
+.avatar-stack-item:first-child { margin-left: 0; }
+.avatar-stack-more { background: var(--surface-hover); color: var(--text-secondary); font-size: 10px; }
+.team-disclosure { gap: 8px; }
+
+.group-avatar { position: relative; display: block !important; width: 30px; height: 30px; border-radius: 0 !important; background: none !important; }
+.group-avatar-item {
+  position: absolute; width: 17px; height: 17px; display: grid; place-items: center; border-radius: 50%;
+  border: 1.5px solid var(--surface-bg); font-size: 8.5px; font-weight: 600; line-height: 1;
+}
+.group-avatar[data-count="1"] .group-avatar-item { inset: 3px; width: 24px; height: 24px; font-size: 11px; }
+.group-avatar-item:nth-child(1) { top: 0; left: 0; }
+.group-avatar-item:nth-child(2) { top: 0; right: 0; }
+.group-avatar-item:nth-child(3) { bottom: 0; left: 6.5px; }
+.group-avatar[data-count="2"] .group-avatar-item:nth-child(1) { top: 6.5px; }
+.group-avatar[data-count="2"] .group-avatar-item:nth-child(2) { top: 6.5px; }
+.team-steps li[data-failed=true] > span { color:var(--danger); background:var(--surface-muted); }

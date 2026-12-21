@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { ClaudeAgentEvent, ClaudeTurnRequest } from "@app/protocol";
 
-import { runClaudeTurn, type ClaudeQueryFunction } from "./runner.js";
+import { createSdkQueryArgs, runClaudeTurn, type ClaudeQueryFunction } from "./runner.js";
 
 async function* messages(items: unknown[]) {
   for (const item of items) {
@@ -403,6 +403,29 @@ describe("runClaudeTurn", () => {
     ]);
   });
 
+  it("auto-approves read-only codebench MCP tools in acceptEdits mode but still asks for verification runs", async () => {
+    let canUseTool: Parameters<ClaudeQueryFunction>[0]["options"]["canUseTool"] | undefined;
+    const query = vi.fn<ClaudeQueryFunction>((args) => {
+      canUseTool = args.options.canUseTool;
+      return messages([]);
+    });
+    const events: ClaudeAgentEvent[] = [];
+    await runClaudeTurn({ ...baseRequest, permissionMode: "acceptEdits" }, (event) => { events.push(event); }, {
+      query,
+      approvalDecisions: { waitForDecision: () => new Promise(() => undefined) },
+    });
+    const context = { toolUseID: "t1", signal: new AbortController().signal } as never;
+
+    const status = await canUseTool?.("mcp__codebench__codebench_git_status", {}, context);
+    expect(status?.behavior).toBe("allow");
+    expect(events.some((event) => event.type === "approval_request")).toBe(false);
+
+    void canUseTool?.("mcp__codebench__codebench_run_verification", { id: "test" }, context);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events.some((event) => event.type === "approval_request")).toBe(true);
+  });
+
   it("waits for an allow approval decision before allowing a tool", async () => {
     let capturedCanUseTool: Parameters<ClaudeQueryFunction>[0]["options"]["canUseTool"] | undefined;
     const query = vi.fn<ClaudeQueryFunction>((args) => {
@@ -493,4 +516,58 @@ describe("runClaudeTurn", () => {
       decisionClassification: "user_reject",
     });
   });
+});
+
+it("isolates custom endpoints while preserving explicit empty sources and SDK defaults", () => {
+  vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "global");
+  try {
+    const request = { ...baseRequest, baseUrl: "https://example.test", apiKey: "profile" };
+    const options = createSdkQueryArgs(request, "ping").options;
+    expect(options.settingSources).toEqual(["project", "local"]);
+    expect(options.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+    expect(options.env?.ANTHROPIC_API_KEY).toBe("profile");
+    expect(createSdkQueryArgs({ ...request, settingSources: [] }, "ping").options.settingSources).toEqual([]);
+    expect(createSdkQueryArgs(baseRequest, "ping").options.env?.ANTHROPIC_AUTH_TOKEN).toBe("global");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("explains missing GLM credentials before invoking Claude", async () => {
+  const query = vi.fn<ClaudeQueryFunction>(() => messages([]));
+  const emit = vi.fn();
+  await runClaudeTurn({ ...baseRequest, baseUrl: "https://open.bigmodel.cn/api/anthropic", model: "glm-5.3" }, emit, { query });
+  expect(query).not.toHaveBeenCalled();
+  expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "error", message: expect.stringContaining("填写密钥") }));
+});
+
+it("uses the GLM profile token for BigModel and explains authentication failures", async () => {
+  const request = { ...baseRequest, baseUrl: "https://open.bigmodel.cn/api/anthropic", apiKey: "test-glm" };
+  const env = createSdkQueryArgs(request, "hello").options.env;
+  expect(env?.ANTHROPIC_AUTH_TOKEN).toBe("test-glm");
+  expect(env?.ANTHROPIC_API_KEY).toBeUndefined();
+  const emit = vi.fn();
+  await runClaudeTurn(request, emit, { query: () => messages([{type:"assistant",error:"authentication_failed"}]) });
+  expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type:"error", message:expect.stringContaining("智谱认证失败") }));
+});
+
+it("forwards task lifecycle updates without exposing the background prompt", async()=>{
+  const {mapSdkMessage}=await import("./runner.js");
+  for (const subtype of ["task_started","task_progress","task_notification"]) {
+    const [event]=mapSdkMessage({type:"system",subtype,task_id:"bg1",prompt:"private-data",description:"check",status:"completed"});
+    expect(event).toMatchObject({type:"sdk_message",messageType:"background_task",payload:{id:"bg1",status:subtype==="task_notification"?"completed":"running"}});
+    expect(JSON.stringify(event)).not.toContain("private-data");
+  }
+});
+
+it("does not send a manual official key to an inherited proxy",()=>{
+  vi.stubEnv("ANTHROPIC_BASE_URL","https://inherited.example.test");
+  vi.stubEnv("ANTHROPIC_AUTH_TOKEN","wrong-token");
+  try {
+    const {options}=createSdkQueryArgs({...baseRequest,apiKey:"key-only"},"hello");
+    expect(options.env?.ANTHROPIC_BASE_URL).toBeUndefined();
+    expect(options.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+    expect(options.env?.ANTHROPIC_API_KEY).toBe("key-only");
+    expect(options.settingSources).not.toContain("user");
+  } finally {vi.unstubAllEnvs();}
 });

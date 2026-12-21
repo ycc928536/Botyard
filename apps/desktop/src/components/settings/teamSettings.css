@@ -1,0 +1,225 @@
+.team-defaults .settings-card {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.team-defaults .settings-card :is(h3, p) {
+  margin: 0;
+}
+
+.team-defaults :is(p, .default-modes span) {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+.team-defaults .default-modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 10px;
+}
+
+.team-defaults .default-modes button {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  padding: 12px 14px;
+  text-align: left;
+  white-space: normal;
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  background: var(--surface-muted);
+  border-radius: 10px;
+  transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
+}
+
+.team-defaults .default-modes button b {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.team-defaults .default-modes button:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.team-defaults .default-modes button[aria-pressed="true"] {
+  color: var(--accent-color);
+  border-color: color-mix(in srgb, var(--accent-color) 50%, var(--border-color));
+  background: color-mix(in srgb, var(--accent-color) 8%, var(--surface-bg));
+}
+
+.team-defaults .team-save {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: flex-end;
+  align-items: center;
+  color: var(--success);
+  font-size: 12.5px;
+}
+
+.team-defaults label.team-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  cursor: pointer;
+  user-select: none;
+  overflow-wrap: anywhere;
+}
+
+.team-defaults .team-check input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 18px;
+  margin: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--border-strong) 55%, var(--surface-muted));
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.team-defaults .team-check input[type="checkbox"]::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: transform var(--transition-fast), background var(--transition-fast);
+}
+
+.team-defaults .team-check input[type="checkbox"]:checked {
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+}
+
+.team-defaults .team-check input[type="checkbox"]:checked::before {
+  transform: translateX(14px);
+  background: var(--accent-contrast);
+}
+
+.team-defaults .team-check input[type="checkbox"]:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.team-defaults .team-save button {
+  height: 34px;
+  border: none;
+  border-radius: 8px;
+  padding: 0 16px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent-contrast);
+  background: var(--accent-color);
+  box-shadow: var(--shadow-xs);
+}
+
+.team-defaults .team-save button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-color) 88%, #000);
+}
+
+.team-defaults .team-save button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.team-defaults [role="alert"] {
+  color: var(--danger);
+  font-size: 12.5px;
+}
+
+.team-defaults .settings-card > label:not(.team-check) {
+  display: grid;
+  gap: 6px;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.team-defaults .settings-card :is(select, textarea) {
+  width: 100%;
+  background: var(--surface-muted);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  transition: border-color var(--transition-fast), background var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.team-defaults .settings-card select {
+  -webkit-appearance: none;
+  appearance: none;
+  max-width: 320px;
+  height: 36px;
+  padding: 0 30px 0 11px;
+  cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-secondary) 50%),
+    linear-gradient(135deg, var(--text-secondary) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+
+.team-defaults .settings-card select option {
+  background: var(--surface-bg);
+  color: var(--text-primary);
+}
+
+.team-defaults .settings-card textarea {
+  padding: 9px 11px;
+  resize: vertical;
+  line-height: 1.55;
+}
+
+.team-defaults .settings-card :is(select, textarea):hover:not(:focus) {
+  border-color: var(--border-strong);
+}
+
+.team-defaults .settings-card :is(select, textarea):focus {
+  outline: none;
+  background-color: var(--surface-bg);
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.team-defaults .default-roster {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr));
+  gap: 8px;
+}
+
+.team-defaults .default-roster label {
+  border-radius: 9px;
+  padding: 9px 11px;
+  border: 1px solid var(--border-color);
+  background: var(--surface-muted);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
+}
+
+.team-defaults .default-roster label:hover {
+  border-color: var(--border-strong);
+}
+
+.team-defaults .default-roster label:has(:checked) {
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--accent-color) 42%, var(--border-color));
+  background: color-mix(in srgb, var(--accent-color) 7%, var(--surface-bg));
+}

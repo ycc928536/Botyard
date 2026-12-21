@@ -1,4 +1,4 @@
-import type { ModelProfile, Project, RunSettings, ThreadItem } from "../types/app";
+import type { ModelProfile, Project, RunSettings, RunStatus, ThreadItem } from "../types/app";
 
 export function findThread(projects: Project[], threadId: string): ThreadItem {
   return projects.flatMap((project) => project.threads).find((thread) => thread.id === threadId) ?? projects[0].threads[0];
@@ -17,8 +17,10 @@ export function modelLabel(settings: RunSettings): string {
   return profile.name.trim() || profile.model.trim() || "SDK 默认";
 }
 
-export function getStatusLabel(status: RunSettings["permissionMode"] | "idle" | "running" | "complete" | "error" | "cancelled"): string {
+export function getStatusLabel(status: RunStatus): string {
   switch (status) {
+    case "queued":
+      return "排队中";
     case "running":
       return "运行中";
     case "complete":
@@ -37,6 +39,9 @@ export function getStatusLabel(status: RunSettings["permissionMode"] | "idle" | 
 export function projectNameFromPath(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 }
+
+/** Alias of {@link projectNameFromPath}: extracts the last path segment. */
+export const fileNameFromPath = projectNameFromPath;
 
 export function projectIdFromPath(path: string): string {
   return `project-${path.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || Date.now()}`;
@@ -62,4 +67,13 @@ export async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, tim
       window.clearTimeout(timer);
     }
   }
+}
+
+/** "850ms" · "4.2s" · "38s" · "2m 05s" */
+export function formatElapsed(ms: number): string {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`;
+  if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
+  if (ms < 60_000) return `${Math.round(ms / 1000)}s`;
+  const minutes = Math.floor(ms / 60_000);
+  return `${minutes}m ${String(Math.round((ms % 60_000) / 1000)).padStart(2, "0")}s`;
 }

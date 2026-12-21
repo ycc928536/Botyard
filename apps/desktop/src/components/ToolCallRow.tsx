@@ -1,0 +1,163 @@
+import { isPlanTool, planCaption } from "../utils/activity";
+import { useState } from "react";
+import type { ToolCall } from "../types/app";
+import "./toolCall.css";
+
+export type ToolKind = "command" | "read" | "edit" | "create" | "search" | "web" | "mcp" | "agent" | "plan" | "other";
+
+export function toolKind(name: string): ToolKind {
+  if (/^(bash|shell|terminal|exec|command|local_shell)$/i.test(name)) return "command";
+  if (/^(read|notebookread)$/i.test(name)) return "read";
+  if (/^(edit|multiedit|notebookedit|apply_patch)$/i.test(name)) return "edit";
+  if (/^write$/i.test(name)) return "create";
+  if (/^(grep|glob|ls|search|find)$/i.test(name)) return "search";
+  if (/^(webfetch|websearch|web_search)$/i.test(name)) return "web";
+  if (isPlanTool(name)) return "plan";
+  if (name.startsWith("mcp__")) return "mcp";
+  if (/^(task|agent)$/i.test(name)) return "agent";
+  return "other";
+}
+
+const VERB: Record<ToolKind, string> = {
+  command: "运行",
+  read: "读取",
+  edit: "编辑",
+  create: "创建",
+  search: "搜索",
+  web: "访问",
+  mcp: "调用",
+  agent: "子任务",
+  plan: "更新计划",
+  other: ""
+};
+
+/** "运行 3 条命令 · 读取 2 个文件" — the collapsed summary of a run of tool calls. */
+export function summarizeToolCalls(calls: ToolCall[], extra = 0): string {
+  const counts = new Map<ToolKind, number>();
+  for (const call of calls) counts.set(toolKind(call.name), (counts.get(toolKind(call.name)) ?? 0) + 1);
+  const parts: string[] = [];
+  const unit: Partial<Record<ToolKind, string>> = {
+    command: "条命令", read: "个文件", edit: "个文件", create: "个文件", search: "次", web: "个网页", mcp: "个 MCP 工具", agent: "个", plan: "次"
+  };
+  for (const kind of ["command", "read", "edit", "create", "search", "web", "mcp", "agent", "plan"] as ToolKind[]) {
+    const count = counts.get(kind);
+    if (count) parts.push(kind === "plan" ? "更新计划" : `${VERB[kind]} ${count} ${unit[kind]}`);
+  }
+  const other = (counts.get("other") ?? 0) + extra;
+  if (other) parts.push(`${other} 个其他操作`);
+  return parts.join(" · ");
+}
+
+function formatDuration(call: ToolCall): string | undefined {
+  if (call.startedAt === undefined || call.endedAt === undefined) return undefined;
+  const ms = call.endedAt - call.startedAt;
+  if (ms < 100) return undefined;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`;
+  return `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`;
+}
+
+function splitPath(path: string): { name: string; dir: string } {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const index = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  return index < 0 ? { name: trimmed, dir: "" } : { name: trimmed.slice(index + 1), dir: trimmed.slice(0, index + 1) };
+}
+
+function Target({ call, kind }: { call: ToolCall; kind: ToolKind }) {
+  const target = call.target?.trim();
+  if (kind === "plan") return <span className="tool-call-target">{planCaption(call)}</span>;
+  if (kind === "mcp") {
+    const [, server = "", tool = call.name] = call.name.split("__");
+    return <span className="tool-call-target"><strong>{server}</strong><span className="tool-call-dim">{tool}</span></span>;
+  }
+  // Structured inputs (TodoWrite, unknown tools) carry no useful one-line target.
+  if (!target || target.startsWith("{") || target.startsWith("[")) {
+    return kind === "other" ? <span className="tool-call-target"><strong>{call.name}</strong></span> : null;
+  }
+  if (kind === "read" || kind === "edit" || kind === "create") {
+    const { name, dir } = splitPath(target);
+    return <span className="tool-call-target" title={target}><strong>{name}</strong>{dir && <span className="tool-call-dim">{dir}</span>}</span>;
+  }
+  if (kind === "web") {
+    let host = target;
+    try { host = new URL(target).host || target; } catch { /* a search query, not a URL */ }
+    return <span className="tool-call-target" title={target}><strong>{host}</strong></span>;
+  }
+  if (kind === "other") {
+    return <span className="tool-call-target" title={target}><strong>{call.name}</strong><span className="tool-call-dim">{target}</span></span>;
+  }
+  return <code className="tool-call-target mono" title={target}>{target}</code>;
+}
+
+function KindIcon({ kind }: { kind: ToolKind }) {
+  const paths: Record<ToolKind, string> = {
+    command: "M3 4.5l3.5 3.5L3 11.5M8 12h5",
+    read: "M4 1.5h5l3.5 3.5v9.5h-8.5zM9 1.5V5h3.5",
+    edit: "m3 10.5 7.5-7.5 2.5 2.5-7.5 7.5L2.5 13.5zM9 4.5l2.5 2.5",
+    create: "M4 1.5h5l3.5 3.5v9.5h-8.5zM8.2 7.5v4.5M6 9.75h4.5",
+    search: "M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM10.6 10.6 14 14",
+    web: "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM1.5 8h13M8 1.5c2 2 2 11 0 13M8 1.5c-2 2-2 11 0 13",
+    mcp: "M5.5 2.5v3M10.5 2.5v3M3.5 5.5h9v2.5a4.5 4.5 0 0 1-9 0zM8 12.5v2",
+    agent: "M8 1.5l1.6 3.9 4 .4-3 2.7.9 4-3.5-2.1-3.5 2.1.9-4-3-2.7 4-.4z",
+    plan: "M6 4h8M6 8h8M6 12h8M2 4l.8.8L4.3 3.3M2 8l.8.8 1.5-1.5M2 12l.8.8 1.5-1.5",
+    other: "M8 5v3.5M8 11h.01M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z"
+  };
+  return (
+    <svg className="tool-call-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={paths[kind]} />
+    </svg>
+  );
+}
+
+export function ToolCallRow({ call, active, index }: { call: ToolCall; active: boolean; index?: number }) {
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const kind = toolKind(call.name);
+  const interrupted = call.status === "running" && !active;
+  const status = interrupted ? "interrupted" : call.status;
+  const duration = formatDuration(call);
+  const output = call.output?.trim();
+  const expandable = !!output;
+  const verb = kind === "plan" && /create$/i.test(call.name) ? "创建子任务" : kind === "plan" && /Task(Get|List)/.test(call.name) ? "查看子任务" : VERB[kind];
+
+  const header = (
+    <>
+      <KindIcon kind={kind} />
+      {verb && <span className="tool-call-verb">{verb}</span>}
+      <Target call={call} kind={kind} />
+      <span className="tool-call-meta">
+        {(call.plus || call.minus) ? <span className="tool-call-lines"><ins>+{call.plus ?? 0}</ins><del>−{call.minus ?? 0}</del></span> : null}
+        {status === "running" && <span className="tool-call-spinner" role="status" aria-label="运行中" />}
+        {status === "error" && <span className="tool-call-status error">失败</span>}
+        {status === "interrupted" && <span className="tool-call-status">已中断</span>}
+        {(status === "done" || status === "error") && duration && <span className="tool-call-duration">{duration}</span>}
+        {expandable && (
+          <svg className="tool-call-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M6 4l4 4-4 4" />
+          </svg>
+        )}
+      </span>
+    </>
+  );
+
+  return (
+    <div className="tool-call" data-status={status} data-kind={kind} data-open={open || undefined} data-message-index={index}>
+      {expandable ? (
+        <button type="button" className="tool-call-head" aria-expanded={open} onClick={() => setOpen(!open)}>{header}</button>
+      ) : (
+        <div className="tool-call-head">{header}</div>
+      )}
+      {open && output && (
+        <div className="tool-call-output">
+          <button type="button" className="tool-call-copy" onClick={() => {
+            void navigator.clipboard?.writeText(call.output ?? "").then(() => {
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1500);
+            }, () => undefined);
+          }}>{copied ? "已复制" : "复制"}</button>
+          <pre>{output}</pre>
+          {call.outputTruncated && <small>输出过长，已截断显示。完整内容见运行详情。</small>}
+        </div>
+      )}
+    </div>
+  );
+}
