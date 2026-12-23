@@ -1,5 +1,6 @@
 import type {
   ClaudeAgentEvent,
+  ListSkillsPayload,
   ClaudeApprovalDecision,
   ClaudeTurnRequest,
   InspectControlPayload,
@@ -9,12 +10,17 @@ import type {
   SidecarCommand,
   SidecarEnvelope,
 } from "@app/protocol";
-import { isInspectControlPayload } from "@app/protocol";
+import { isBundledSkillId, isInspectControlPayload } from "@app/protocol";
 import type { Query as SdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type { UUID } from "crypto";
 
 import { createAsyncInput, type AsyncInput } from "./asyncInput.js";
 import { createBotMcp } from "./botMcp.js";
+import { skillMarket } from "./skillMarket.js";
+import { cancelAllInstalls } from "./skillInstall.js";
+import { scanSkills } from "./skills.js";
+import { applySkillPacks } from "./skillPacks.js";
+import { loadChatImages, userMessage } from "./chatImages.js";
 import { createCodebenchMcp, type VerificationScripts } from "./codebenchMcp.js";
 import {
   checkProviderAuth,
@@ -35,6 +41,7 @@ export type RunManagerDependencies = {
   query?: ClaudeQueryFunction;
   emit?: (envelope: SidecarEnvelope) => void | Promise<void>;
   verificationScripts?: VerificationScripts;
+  attachmentsRoot?: string;
 };
 
 export type ApprovalBuffer = {
@@ -70,18 +77,23 @@ type ActiveRun = {
   startedWork?: boolean;
   emittedToolUseIds: Set<string>;
   pendingToolInputs: Map<string, { json: string; name?: string }>;
+  interruptCloseTimer?: ReturnType<typeof setTimeout>;
 };
+
+const INTERRUPT_CLOSE_GRACE_MS = 1_500;
 
 export class RunManager {
   private readonly runs = new Map<string, ActiveRun>();
   private readonly query?: ClaudeQueryFunction;
   private readonly emit: (envelope: SidecarEnvelope) => void | Promise<void>;
+  private readonly attachmentsRoot?: string;
   private readonly verificationScripts: VerificationScripts;
 
   constructor(dependencies: RunManagerDependencies = {}) {
     this.query = dependencies.query;
     this.emit = dependencies.emit ?? (() => undefined);
     this.verificationScripts = dependencies.verificationScripts ?? {};
+    this.attachmentsRoot = dependencies.attachmentsRoot;
   }
 
   hasRun(runId: string): boolean {
@@ -98,6 +110,11 @@ export class RunManager {
           await this.prompt(command.runId, command.prompt, command.userMessageId);
           return;
         case "control":
+          // Network requests must not delay approvals or interrupts on the command stream.
+          if (command.action === "skill_market") {
+            void this.control(command.runId, command.requestId, command.action, command.payload);
+            return;
+          }
           await this.control(command.runId, command.requestId, command.action, command.payload);
           return;
         case "approval_decision": {
@@ -108,6 +125,7 @@ export class RunManager {
         }
         case "shutdown":
           for (const run of this.runs.values()) {
+            clearTimeout(run.interruptCloseTimer);
             run.approvals.close();
             run.requestedApprovals.clear();
             run.input.close();
@@ -115,6 +133,7 @@ export class RunManager {
             run.scope.dispose();
           }
           this.runs.clear();
+          await cancelAllInstalls();
           return;
       }
     } catch (error) {
@@ -136,11 +155,12 @@ export class RunManager {
     const input = createAsyncInput<SDKUserMessage>();
     const approvals = createApprovalBuffer();
     const requestedApprovals = new Set<string>();
-    input.push(createUserMessage(request.prompt, userMessageId));
+    input.push(userMessage(request.prompt, userMessageId, await loadChatImages(request.images ?? [], this.attachmentsRoot)));
     const queryFunction = this.query ?? await importSdkQuery();
     const scope = queryScope(request);
     try {
       let activeRun: ActiveRun | undefined;
+      let skillsWarning: string | undefined;
       const queryArgs = createSdkQueryArgs(
         request,
         input,
@@ -171,7 +191,7 @@ export class RunManager {
           ...(queryArgs.options.mcpServers ?? {}),
           codebench: codebenchMcp.mcpServer,
         } as unknown as typeof queryArgs.options.mcpServers;
-        queryArgs.options.hooks = codebenchMcp.hooks;
+        queryArgs.options.hooks = mergeHooks(queryArgs.options.hooks, codebenchMcp.hooks);
         if (request.botHome) {
           // Fails the run when the home is outside the bots root: memory tools never touch other paths.
           const bot = await createBotMcp({ botHome: request.botHome, project:request.botProject ?? request.cwd });
@@ -182,6 +202,7 @@ export class RunManager {
           } as unknown as typeof queryArgs.options.mcpServers;
           queryArgs.options.allowedTools = [...(queryArgs.options.allowedTools ?? []), "mcp__bot_memory", "mcp__bot_item"];
         }
+        skillsWarning = (await applySkillPacks(queryArgs.options, request)).warning;
       }
       const query = queryFunction(queryArgs);
       const run: ActiveRun = {
@@ -199,6 +220,9 @@ export class RunManager {
       };
       activeRun = run;
       this.runs.set(runId, run);
+      if (skillsWarning) {
+        await this.emitEvent(runId, { type: "sdk_message", messageType: "skills_warning", payload: { message: skillsWarning } });
+      }
       void this.drain(run).catch(() => undefined);
     } catch (error) {
       scope.dispose();
@@ -212,7 +236,7 @@ export class RunManager {
       return;
     }
     const run = this.requireRun(runId);
-    run.input.push(createUserMessage(prompt, userMessageId));
+    run.input.push(userMessage(prompt, userMessageId));
     run.pendingTurns++;
   }
 
@@ -223,6 +247,16 @@ export class RunManager {
     payload: JsonValue | InspectControlPayload | undefined,
   ): Promise<void> {
     try {
+      if (action === "skill_market") {
+        const result = await skillMarket(payload);
+        await this.emit({ type: "control_result", runId, requestId, action, result: toJsonSafe(result) });
+        return;
+      }
+      if (action === "list_skills") {
+        const skills = await scanSkills(parseListSkillsPayload(payload));
+        await this.emit({ type: "control_result", runId, requestId, action, result: toJsonSafe({ skills }) });
+        return;
+      }
       const run = this.runs.get(runId);
       if (!run) {
         if (action === "inspect") {
@@ -235,10 +269,20 @@ export class RunManager {
         throw new Error("无项目会话不支持修改权限或回滚文件。");
       }
       if (action === "interrupt") {
-        if (!run.query.interrupt) {
-          return;
+        run.approvals.close();
+        run.requestedApprovals.clear();
+        run.input.close();
+        if (!run.interruptCloseTimer) {
+          run.interruptCloseTimer = setTimeout(() => {
+            run.query.close?.();
+          }, INTERRUPT_CLOSE_GRACE_MS);
+          (run.interruptCloseTimer as { unref?: () => void }).unref?.();
         }
-        await run.query.interrupt();
+        if (run.query.interrupt) {
+          await run.query.interrupt();
+        } else {
+          run.query.close?.();
+        }
         await this.emit({ type: "control_result", runId, requestId, action });
         return;
       }
@@ -247,7 +291,10 @@ export class RunManager {
       switch (action) {
         case "set_permission_mode": {
           const control = parsePermissionModePayload(payload);
-          await query.setPermissionMode(control.mode);
+          // bypass is granted by our approval callback, so the SDK stays in default. Every other
+          // mode, dontAsk included, is the SDK's own, which keeps a live switch equal to a start.
+          await query.setPermissionMode(control.mode === "bypassPermissions" ? "default" : control.mode);
+          run.request.permissionMode = control.mode;
           await this.emit({ type: "control_result", runId, requestId, action });
           return;
         }
@@ -345,6 +392,7 @@ export class RunManager {
           emittedToolUseIds: run.emittedToolUseIds,
           pendingToolInputs: run.pendingToolInputs,
           suppressAssistantText: run.hasReceivedPartialText,
+          forwardSubagentText: run.request.forwardSubagentText,
         });
         for (const event of events) {
           if (event.type!=="session_start" && !(event.type==="sdk_message" && event.messageType==="rate_limit_event")) run.startedWork=true;
@@ -354,7 +402,7 @@ export class RunManager {
           } else if ("sessionId" in event && event.sessionId) {
             run.sessionId = event.sessionId;
           }
-          if (event.type === "text_delta") {
+          if (event.type === "text_delta" && !event.parentToolUseId) {
             run.hasReceivedPartialText = true;
           }
           await this.emitEvent(run.id, event);
@@ -377,6 +425,7 @@ export class RunManager {
         message: error instanceof Error ? error.message : String(error),
       });
     } finally {
+      clearTimeout(run.interruptCloseTimer);
       run.approvals.close();
       run.requestedApprovals.clear();
       run.input.close();
@@ -512,6 +561,18 @@ function parseRewindPayload(
   return { userMessageId: payload.userMessageId };
 }
 
+function parseListSkillsPayload(payload: unknown): ListSkillsPayload {
+  const strings = (value: Record<string, unknown>, keys: string[]) =>
+    hasOnlyKeys(value, keys) && keys.every(key => typeof value[key] === "string");
+  if (!isRecord(payload) || !hasOnlyKeys(payload, ["cwd", "bots"]) ||
+      (payload.cwd !== undefined && typeof payload.cwd !== "string") ||
+      (payload.bots !== undefined && !(Array.isArray(payload.bots) &&
+        payload.bots.every(bot => isRecord(bot) && strings(bot, ["id", "name", "home"]))))) {
+    return invalidPayload("list_skills");
+  }
+  return payload as ListSkillsPayload;
+}
+
 function parseInspectPayload(payload: unknown): ClaudeTurnRequest {
   if (!isInspectControlPayload(payload)) {
     return invalidPayload("inspect");
@@ -544,13 +605,11 @@ function toJsonSafe(value: unknown): JsonValue {
   return JSON.parse(serialized) as JsonValue;
 }
 
-function createUserMessage(prompt: string, userMessageId: UUID): SDKUserMessage {
-  return {
-    type: "user",
-    message: { role: "user", content: prompt },
-    parent_tool_use_id: null,
-    uuid: userMessageId,
-  };
+/** Both sets of hooks run: matchers are appended per event. */
+function mergeHooks(first: unknown, second: Record<string, unknown[] | undefined>) {
+  const merged: Record<string, unknown[]> = { ...(first as Record<string, unknown[]> | undefined) };
+  for (const [event, matchers] of Object.entries(second)) merged[event] = [...(merged[event] ?? []), ...(matchers ?? [])];
+  return merged;
 }
 
 export function createApprovalBuffer(): ApprovalBuffer {

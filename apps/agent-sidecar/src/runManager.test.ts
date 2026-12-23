@@ -1,3 +1,6 @@
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ClaudeTurnRequest, PermissionMode, SidecarCommand, SidecarEnvelope } from "@app/protocol";
@@ -227,6 +230,73 @@ describe("RunManager", () => {
     controlled.close();
   });
 
+  it("tags sub-agent text and still emits the main reply", async () => {
+    const controlled = controllableQuery();
+    const texts: unknown[] = [];
+    const manager = new RunManager({
+      query: () => controlled.query,
+      emit: (envelope) => {
+        if (envelope.type === "event" && envelope.event.type === "text_delta") texts.push([envelope.event.text, envelope.event.parentToolUseId]);
+      },
+    });
+    const command = startCommand();
+    await manager.handle({ ...command, request: { ...command.request, forwardSubagentText: true } });
+    controlled.emit({ type: "assistant", session_id: "s", parent_tool_use_id: "task-1", message: { content: [{ type: "text", text: "子结论" }] } });
+    controlled.emit({ type: "assistant", session_id: "s", parent_tool_use_id: null, message: { content: [{ type: "text", text: "主回复" }] } });
+
+    await waitFor(() => {
+      expect(texts).toEqual([["子结论", "task-1"], ["主回复", undefined]]);
+    });
+    controlled.close();
+  });
+
+  it("loads a bot's skills as a plugin, and says so when it cannot", async () => {
+    const agentmatrix = path.join(homedir(), ".agentmatrix");
+    const botHome = path.join(agentmatrix, "bots", "arch");
+    await mkdir(path.join(botHome, "skills", "adr"), { recursive: true });
+    await writeFile(path.join(botHome, "skills", "adr", "SKILL.md"), "---\nname: adr\ndescription: 决策记录\n---\n");
+    async function start(patch: Partial<ClaudeTurnRequest> = {}) {
+      const controlled = controllableQuery();
+      let options: Record<string, any> = {};
+      const envelopes: SidecarEnvelope[] = [];
+      const manager = new RunManager({ query: args => { options = args.options as never; return controlled.query; }, emit: e => void envelopes.push(e) });
+      await manager.handle({ ...startCommand(), request: { ...request, botHome, ...patch } });
+      await manager.handle({ type: "shutdown" });
+      controlled.close();
+      const warnings = envelopes.flatMap(e => e.type === "event" && e.event.type === "sdk_message" && e.event.messageType === "skills_warning" ? [e.event.payload] : []);
+      return { plugins: (options.plugins ?? []) as { path: string }[], warnings };
+    }
+
+    expect((await start()).plugins.map(item => path.basename(item.path))).toEqual(["bot-arch"]);
+    expect((await start({ botHome: undefined, bundledSkills: ["debugging"] })).plugins.map(item => path.basename(item.path)))
+      .toEqual([expect.stringMatching(/^botyard-[0-9a-f]{12}$/)]);
+    // Read-only turns stay as they were.
+    expect((await start({ permissionMode: "plan", sdkOptions: { strictMcpConfig: true } })).plugins).toEqual([]);
+
+    await rm(path.join(agentmatrix, "skill-packs"), { recursive: true });
+    await writeFile(path.join(agentmatrix, "skill-packs"), "blocked");
+    const failed = await start();
+    expect(failed.plugins).toEqual([]);
+    expect(failed.warnings).toEqual([{ message: expect.stringContaining("技能没有加载：") }]);
+  });
+
+  it("fails the start when the message's own image cannot be read", async () => {
+    const envelopes: SidecarEnvelope[] = [];
+    const query = vi.fn(() => controllableQuery().query);
+    const manager = new RunManager({ query, emit: e => void envelopes.push(e), attachmentsRoot: "/nowhere" });
+    await manager.handle({ ...startCommand(), request: { ...request, images: [{ path: "/nowhere/paste-1.png" }] } });
+    expect(query).not.toHaveBeenCalled();
+    expect(JSON.stringify(envelopes)).toContain("图片 paste-1.png");
+  });
+
+  it("keeps both the risky-command hook and the audit hooks", async () => {
+    let hooks: Record<string, Array<{ matcher?: string }>> | undefined;
+    const manager = new RunManager({ query: args => { hooks = args.options.hooks as typeof hooks; return controllableQuery().query; } });
+    await manager.handle(startCommand());
+    expect(hooks!.PreToolUse!.map(item => item.matcher)).toEqual(["Bash", undefined]);
+    expect(Object.keys(hooks!).sort()).toEqual(["PostToolUse", "PostToolUseFailure", "PreToolUse", "SessionEnd", "SessionStart"]);
+  });
+
   it("keeps Query controls available until the stream completes", async () => {
     const controlled = controllableQuery();
     const manager = new RunManager({ query: () => controlled.query });
@@ -237,6 +307,37 @@ describe("RunManager", () => {
     expect(controlled.interrupt).toHaveBeenCalledOnce();
     expect(manager.hasRun("run-1")).toBe(true);
     controlled.close();
+  });
+
+  it("closes streaming input on interrupt and force-closes a hanging query after grace period", async () => {
+    vi.useFakeTimers();
+    try {
+      const controlled = controllableQuery();
+      const closeQuery = vi.fn(() => controlled.close());
+      controlled.query.close = closeQuery;
+      let input: AsyncIterable<unknown> | undefined;
+      const manager = new RunManager({
+        query: (args) => {
+          if (typeof args.prompt === "string") throw new Error("Expected streaming input");
+          input = args.prompt;
+          return controlled.query;
+        },
+      });
+
+      await manager.handle(startCommand());
+      const iterator = input![Symbol.asyncIterator]();
+      await expect(iterator.next()).resolves.toMatchObject({ done: false });
+
+      await manager.handle({ type: "control", runId: "run-1", requestId: "control-1", action: "interrupt" });
+      await expect(iterator.next()).resolves.toEqual({ value: undefined, done: true });
+      expect(closeQuery).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(closeQuery).toHaveBeenCalledOnce();
+      await waitFor(() => expect(manager.hasRun("run-1")).toBe(false));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("converts a rejected interrupt into a control error envelope", async () => {
@@ -273,6 +374,32 @@ describe("RunManager", () => {
 
     expect(controlled.setPermissionMode).toHaveBeenCalledWith("acceptEdits" satisfies PermissionMode);
     expect(envelopes).toContainEqual(controlResult("set_permission_mode"));
+    controlled.close();
+  });
+
+  it("applies a mid-run permission switch to the approval callback too", async () => {
+    const controlled = controllableQuery();
+    let options: Parameters<ClaudeQueryFunction>[0]["options"];
+    const envelopes: SidecarEnvelope[] = [];
+    const manager = new RunManager({ query: args => { options = args.options; return controlled.query; }, emit: e => void envelopes.push(e) });
+    const asked = () => envelopes.filter(e => e.type === "event" && e.event.type === "approval_request").length;
+    await manager.handle({ ...startCommand(), request: { ...request, permissionMode: "default" } });
+
+    await manager.handle(controlCommand("set_permission_mode", { mode: "bypassPermissions" }));
+    // The SDK refuses bypass on a run that did not start with it; the callback approves instead.
+    expect(controlled.setPermissionMode).toHaveBeenLastCalledWith("default");
+    await expect(options!.canUseTool("Write", {})).resolves.toMatchObject({ behavior: "allow" });
+    expect(asked()).toBe(0);
+
+    await manager.handle(controlCommand("set_permission_mode", { mode: "dontAsk" }));
+    expect(controlled.setPermissionMode).toHaveBeenLastCalledWith("dontAsk");
+    await expect(options!.canUseTool("Write", {})).resolves.toMatchObject({ behavior: "deny", message: expect.stringContaining("不询问") });
+    expect(asked()).toBe(0);
+
+    await manager.handle(controlCommand("set_permission_mode", { mode: "default" }));
+    void options!.canUseTool("Write", {});
+    await vi.waitFor(() => expect(asked()).toBe(1));
+    await manager.handle({ type: "shutdown" });
     controlled.close();
   });
 

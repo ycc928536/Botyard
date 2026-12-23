@@ -1,8 +1,11 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ContextUsage, ClaudeAgentEvent, ClaudeApprovalDecision, ClaudeTurnRequest, ClaudeMcpServerConfig, JsonValue } from "@app/protocol";
+import type { ContextCategory, ContextUsage, ClaudeAgentEvent, ClaudeApprovalDecision, ClaudeTurnRequest, ClaudeMcpServerConfig, JsonValue } from "@app/protocol";
 import type { SDKUserMessage as ClaudeSdkUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { randomUUID } from "node:crypto";
+import { loadChatImages, userMessage } from "./chatImages.js";
+import { riskyCommand } from "./riskyCommand.js";
 
 export type SDKUserMessage = ClaudeSdkUserMessage;
 
@@ -59,6 +62,7 @@ export type QueryArgs = {
     planModeInstructions?: string;
     allowDangerouslySkipPermissions?: boolean;
     env?: Record<string, string | undefined>;
+    hooks?: unknown;
     canUseTool: (
       toolName: string,
       input: Record<string, unknown>,
@@ -72,6 +76,17 @@ export type ClaudeQuery = AsyncIterable<unknown> & {
   interrupt?: () => void | Promise<void>;
   close?: () => void;
 };
+
+function sanitizeCategories(raw: unknown): ContextCategory[] {
+  if (!Array.isArray(raw)) return [];
+  const result: ContextCategory[] = [];
+  for (const item of raw.slice(0, 24)) {
+    const { name, tokens, isDeferred } = (item ?? {}) as { name?: unknown; tokens?: unknown; isDeferred?: unknown };
+    if (typeof name !== "string" || !name.trim() || !Number.isSafeInteger(tokens) || (tokens as number) < 0) continue;
+    result.push({ name: name.slice(0, 60), tokens: tokens as number, ...(isDeferred === true ? { deferred: true } : {}) });
+  }
+  return result;
+}
 
 // Never forward the raw SDK response: it can contain paths and tool metadata.
 export async function contextSnapshot(query: ClaudeQuery): Promise<ContextUsage | undefined> {
@@ -88,7 +103,8 @@ export async function contextSnapshot(query: ClaudeQuery): Promise<ContextUsage 
     if (!usage) return;
     const { totalTokens, maxTokens, model } = usage;
     if (Number.isSafeInteger(totalTokens) && totalTokens >= 0 && Number.isSafeInteger(maxTokens) && maxTokens > 0 && typeof model === "string") {
-      return { totalTokens, maxTokens, model };
+      const categories = sanitizeCategories((usage as { categories?: unknown }).categories);
+      return { totalTokens, maxTokens, model, ...(categories.length ? { categories } : {}) };
     }
   } catch {
     // Older CLI versions may not support this optional control.
@@ -117,6 +133,8 @@ type PermissionResult =
 export type RunClaudeTurnDependencies = {
   approvalDecisions?: ApprovalDecisionWaiter;
   query?: ClaudeQueryFunction;
+  /** Where pasted images are read from; tests point it elsewhere. */
+  attachmentsRoot?: string;
 };
 
 const DEFAULT_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
@@ -139,7 +157,12 @@ export async function runClaudeTurn(
 
   const scope = queryScope(request);
   try {
-    const queryArgs = createSdkQueryArgs(request, request.prompt, dependencies, emitEvent, () => sessionId, scope.cwd);
+    const images = await loadChatImages(request.images ?? [], dependencies.attachmentsRoot);
+    // Image blocks can only be sent as a streamed user message.
+    const prompt = images.length
+      ? (async function* () { yield userMessage(request.prompt, randomUUID(), images); })()
+      : request.prompt;
+    const queryArgs = createSdkQueryArgs(request, prompt, dependencies, emitEvent, () => sessionId, scope.cwd);
     const activeQuery = query(queryArgs);
     const iterable = withInactivityTimeout(
       withTotalTimeout(activeQuery, DEFAULT_TOTAL_TIMEOUT_MS),
@@ -156,6 +179,7 @@ export async function runClaudeTurn(
         emittedToolUseIds,
         pendingToolInputs,
         suppressAssistantText: hasReceivedPartialText,
+        forwardSubagentText: request.forwardSubagentText,
       });
       for (const event of mappedEvents) {
         if (event.type === "result" && activeQuery.getContextUsage) event.contextUsage = await contextSnapshot(activeQuery);
@@ -164,7 +188,7 @@ export async function runClaudeTurn(
         } else if ("sessionId" in event && event.sessionId) {
           sessionId = event.sessionId;
         }
-        if (event.type === "text_delta") {
+        if (event.type === "text_delta" && !event.parentToolUseId) {
           hasReceivedPartialText = true;
         }
         await emitEvent(event);
@@ -257,13 +281,29 @@ export function createSdkQueryArgs(
       mcpServers: request.mcpServers,
       ...advancedSdkOptions(request),
       env: buildSdkEnv(request),
+      // acceptEdits runs some file commands without consulting canUseTool, so the hook has to ask.
+      hooks: {
+        PreToolUse: [{
+          matcher: "Bash",
+          hooks: [async (input: unknown) => {
+            const reason = riskReason(request, "Bash", asRecord(asRecord(input)?.tool_input));
+            return reason
+              ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason } }
+              : { continue: true };
+          }],
+        }],
+      },
       canUseTool: async (toolName, input, context) => {
-        // bypassPermissions / dontAsk: auto-approve everything
-        if (request.permissionMode === "bypassPermissions" || request.permissionMode === "dontAsk") {
+        if (request.permissionMode === "bypassPermissions") {
           return { behavior: "allow", updatedInput: input, decisionClassification: "user_temporary" };
         }
+        // The SDK denies these itself; this covers a call that reaches us during a live switch.
+        if (request.permissionMode === "dontAsk") {
+          return { behavior: "deny", message: `「不询问」模式拒绝了 ${toolName}：它没有被预先允许。`, decisionClassification: "user_reject" };
+        }
 
-        // acceptEdits / auto: auto-approve Bash and read-only tools, still ask for others
+        // acceptEdits / auto: auto-approve ordinary Bash and read-only tools, still ask for others
+        const risk = riskReason(request, toolName, input);
         if (request.permissionMode === "acceptEdits" || request.permissionMode === "auto") {
           const autoApproveTools = new Set([
             "Bash", "bash", "Read", "Grep", "Glob", "List",
@@ -274,13 +314,14 @@ export function createSdkQueryArgs(
             "mcp__codebench__codebench_task_update",
             "mcp__codebench__codebench_task_complete",
           ]);
-          if (autoApproveTools.has(toolName)) {
+          if (!risk && autoApproveTools.has(toolName)) {
             return { behavior: "allow", updatedInput: input, decisionClassification: "user_temporary" };
           }
         }
 
         const approvalId = createApprovalId();
         const approvalDetails = approvalDetailsFromContext(context);
+        if (risk) approvalDetails.decisionReason = risk;
         const title = typeof approvalDetails.title === "string" ? approvalDetails.title : undefined;
         const message = title ?? `${toolName} 需要在桌面端批准后才能执行。`;
         await emit({
@@ -304,6 +345,12 @@ export function createSdkQueryArgs(
       },
     },
   };
+}
+
+/** Why this call must be checked with the user although the mode would just run it. */
+function riskReason(request: ClaudeTurnRequest, toolName: string, input: Record<string, unknown> | undefined) {
+  if (request.permissionMode !== "acceptEdits" && request.permissionMode !== "auto") return;
+  return toolName.toLowerCase() === "bash" && typeof input?.command === "string" ? riskyCommand(input.command) : undefined;
 }
 
 async function* withTotalTimeout<T>(source: AsyncIterable<T>, timeoutMs: number): AsyncIterable<T> {
@@ -474,6 +521,7 @@ export function mapSdkMessage(
     emittedToolUseIds?: Set<string>;
     pendingToolInputs?: Map<string, { json: string; name?: string }>;
     suppressAssistantText?: boolean;
+    forwardSubagentText?: boolean;
   } = {},
 ): ClaudeAgentEvent[] {
   const message = asRecord(rawMessage);
@@ -484,6 +532,12 @@ export function mapSdkMessage(
   const sessionId = stringValue(message.session_id) ?? knownSessionId;
 
   if (message.type === "system") {
+    if (message.subtype === "compact_boundary") {
+      const metadata = asRecord(message.compact_metadata);
+      return [{type:"sdk_message",sessionId,messageType:"compaction",payload:toJsonValue({
+        trigger:stringValue(metadata?.trigger) ?? "auto",preTokens:numberValue(metadata?.pre_tokens) ?? 0
+      })}];
+    }
     if (["task_started","task_progress","task_notification"].includes(String(message.subtype)) && stringValue(message.task_id)) {
       return [{type:"sdk_message",sessionId,messageType:"background_task",payload:{
         id:String(message.task_id), toolId:stringValue(message.tool_use_id) ?? "",
@@ -496,11 +550,13 @@ export function mapSdkMessage(
   }
 
   if (message.type === "stream_event") {
-    return mapStreamEvent(asRecord(message.event), sessionId, options);
+    const events = mapStreamEvent(asRecord(message.event), sessionId, options);
+    // Sub-agent text arrives whole in its assistant message; its fragments would read as the main reply.
+    return stringValue(message.parent_tool_use_id) ? events.filter(event => event.type !== "text_delta") : events;
   }
 
   if (message.type === "assistant") {
-    return mapAssistantMessage(asRecord(message.message), sessionId, options);
+    return mapAssistantMessage(asRecord(message.message), sessionId, { ...options, parentToolUseId: stringValue(message.parent_tool_use_id) });
   }
 
   if (message.type === "user") {
@@ -624,12 +680,15 @@ function parseJsonValue(value: string): JsonValue | undefined {
 function mapAssistantMessage(
   message: Record<string, unknown> | undefined,
   sessionId?: string,
-  options: { emittedToolUseIds?: Set<string>; suppressAssistantText?: boolean } = {},
+  options: { emittedToolUseIds?: Set<string>; suppressAssistantText?: boolean; forwardSubagentText?: boolean; parentToolUseId?: string } = {},
 ): ClaudeAgentEvent[] {
   const events: ClaudeAgentEvent[] = [];
+  const parentToolUseId = options.parentToolUseId;
   for (const block of contentBlocks(message)) {
-    if (!options.suppressAssistantText && block.type === "text" && typeof block.text === "string" && block.text.length > 0) {
-      events.push({ type: "text_delta", sessionId, text: block.text });
+    // Partial streaming only covers the main agent, so it must not suppress sub-agent text.
+    const wanted = parentToolUseId ? options.forwardSubagentText : !options.suppressAssistantText;
+    if (wanted && block.type === "text" && typeof block.text === "string" && block.text.length > 0) {
+      events.push({ type: "text_delta", sessionId, text: block.text, ...(parentToolUseId ? { parentToolUseId } : {}) });
     }
 
     if (block.type === "tool_use") {

@@ -1,0 +1,58 @@
+[
+  {
+    "id": "debugging",
+    "title": "系统化排错",
+    "summary": "先找原因再改",
+    "kind": "method",
+    "source": "obra/superpowers（改编）",
+    "license": "MIT"
+  },
+  {
+    "id": "test-first",
+    "title": "先写测试",
+    "summary": "先看到失败，再实现",
+    "kind": "method",
+    "source": "obra/superpowers（改编）",
+    "license": "MIT"
+  },
+  {
+    "id": "verify",
+    "title": "完成前验证",
+    "summary": "有结果才说完成",
+    "kind": "method",
+    "source": "obra/superpowers（改编）",
+    "license": "MIT"
+  },
+  {
+    "id": "clarify",
+    "title": "需求澄清",
+    "summary": "先问清目标和范围",
+    "kind": "method",
+    "source": "obra/superpowers（改编）",
+    "license": "MIT"
+  },
+  {
+    "id": "plan",
+    "title": "写实施计划",
+    "summary": "拆成能单独检查的小步",
+    "kind": "method",
+    "source": "obra/superpowers（改编）",
+    "license": "MIT"
+  },
+  {
+    "id": "meeting-report",
+    "title": "会议纪要与周报",
+    "summary": "整理结论、待办和下周计划",
+    "kind": "method",
+    "source": "Botyard",
+    "license": "Botyard"
+  },
+  {
+    "id": "frontend-design",
+    "title": "前端界面设计",
+    "summary": "做界面时的视觉设计指引",
+    "kind": "tool",
+    "source": "anthropics/skills@c82f95bc9d46",
+    "license": "Apache-2.0"
+  }
+]
