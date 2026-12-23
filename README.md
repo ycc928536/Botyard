@@ -1,8 +1,8 @@
-# AgentMatrix
+# Botyard
 
 > 本地桌面多智能体工作台，支持 Claude Agent SDK 与 Codex CLI 双引擎驱动编码与协作任务。
 
-AgentMatrix 是一个面向真实本地代码库的桌面工作台，将模型配置、权限审批、多 Bot 协作、Git Worktree 隔离开发、长期记忆与代码审阅整合在同一界面中：
+Botyard 是一个面向真实本地代码库的桌面工作台，将模型配置、权限审批、多 Bot 协作、Git Worktree 隔离开发、长期记忆与代码审阅整合在同一界面中：
 
 - **双执行引擎**：支持在 **Claude Agent SDK** 与本机 **Codex CLI** 之间切换，也可为不同 Bot 独立指定引擎与模型。
 - **多 Bot 群聊与自主协作**：支持自定义角色、系统提示词、独立记忆与技能；支持协调员自动分工、成员 `@` 交接、并行开发、交叉审查以及基于真实 Git Diff 和编译/测试的自动验收。
@@ -31,7 +31,15 @@ AgentMatrix 是一个面向真实本地代码库的桌面工作台，将模型�
   - 单聊与群聊任务异常中断或重启后，可在原会话或任务中心点击「从中断处继续」恢复执行。
 - **长期记忆、Skills 与 MCP**
   - 自动沉淀用户偏好、项目约定、排错经验与团队决策，支持按项目隔离、去重、复核提醒及批量管理。
-  - 内置 MCP 服务器管理、连接检测与按 Bot 独立授权；支持浏览和启用本地 Skills。
+  - 内置 MCP 服务器管理、连接检测与按 Bot 独立授权；自动列出个人、项目和 Bot 的本地 Skills，可按需启用。
+  - 随应用自带 7 项技能，不需要联网安装。方法类 6 项：系统化排错、先写测试、完成前验证、需求澄清、写实施计划、会议纪要与周报；工具类 1 项：前端界面设计。Excel、Word、PPT、PDF、网页应用测试可以从技能市场安装。
+  - 每个机器人在设置里单独勾选要用的技能，各机器人模板带有默认勾选。普通对话关联项目后可以使用全部（受「Skills」模式控制）；没有关联项目或只能对话时只能用方法类，最多 3 个。「Skills」设为关闭时都不生效；Codex 引擎不使用这些技能。
+  - 来源与许可：Excel、Word、PPT、PDF、网页应用测试、前端界面设计取自 [anthropics/skills](https://github.com/anthropics/skills)（提交 `c82f95bc9d46`，Apache-2.0，各目录内附 `LICENSE.txt`）；系统化排错、先写测试、完成前验证、需求澄清、写实施计划改编自 [obra/superpowers](https://github.com/obra/superpowers)（MIT）；会议纪要与周报为 Botyard 编写。
+  - 在「设置 → 扩展 → Skills 技能 → 技能市场」浏览官方仓库 [anthropics/skills](https://github.com/anthropics/skills)，只接这一个来源。安装前显示全部文件、脚本和许可，确认后按所看到的提交逐个下载并校验，不需要 Git。
+  - 可以装到个人目录（`~/.claude/skills`，Claude Code 也会使用）或当前项目（`.claude/skills`），不覆盖同名目录。
+  - 卸载时，没有改动过的技能直接删除；改动过的整个移到 `~/.agentmatrix/removed-skills/`，这些备份不会自动删除。
+  - 不支持更新（先卸载再安装），也不会安装技能依赖的 Python、Node 包或其他软件。
+  - 在启用工具的 Claude SDK 单聊输入框开头键入 `/`，按名称或说明筛选本地技能。用方向键选择，回车或 Tab 补全，添加任务说明后发送。
 - **全文搜索、分支与上下文管理**
   - 侧栏支持全文搜索消息、工具记录、代码、附件与变更路径，并可从任意消息创建分支。
   - 输入框旁实时展示上下文用量，支持压缩与清空；项目级约定可直接写入根目录 `CLAUDE.md`。
@@ -110,5 +118,5 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ## 备注
 
-- `productName` / 窗口标题：`AgentMatrix`
+- `productName` / 窗口标题：`Botyard`
 - `identifier`：`dev.matrixy.codebench`
