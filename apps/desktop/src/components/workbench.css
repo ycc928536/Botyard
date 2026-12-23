@@ -36,7 +36,7 @@
 
 .workbench-dialog nav strong {
   font-size: 15.5px;
-  font-weight: 650;
+  font-weight: var(--fw-650);
   letter-spacing: -0.01em;
 }
 
@@ -78,7 +78,7 @@
 .workbench-body section h3 {
   margin: 0 0 8px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
   color: var(--text-secondary);
   letter-spacing: 0.02em;
 }
@@ -107,7 +107,7 @@
   align-items: center;
   gap: 7px;
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   color: var(--text-primary);
   cursor: pointer;
 }
@@ -149,7 +149,7 @@
   padding: 6px 10px;
   font: inherit;
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   cursor: pointer;
 }
 
@@ -193,7 +193,7 @@
 .wb-main strong {
   display: block;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
 }
 
 .wb-main small,
@@ -327,7 +327,7 @@
   color: var(--accent-color);
   border: 1px solid var(--border-color);
   border-radius: 8px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
   font-size: 12px;
 }
 .resume-turn button:hover, .wb-row button.resume-task:not(.wb-main):hover {

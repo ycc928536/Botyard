@@ -104,7 +104,7 @@
   gap: 8px;
   margin-bottom: 9px;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
 }
 .reply-author > span {
   display: grid;
@@ -119,7 +119,7 @@
 }
 .agent-line .markdown-message :is(h2,h3,h4) {
   line-height: 1.45;
-  font-weight: 650;
+  font-weight: var(--fw-650);
   text-wrap: balance;
 }
 .agent-line .markdown-message :is(h2,h3,h4):not(:first-child) { margin-top: 8px; }
@@ -182,6 +182,42 @@
   color: var(--text-primary);
 }
 
+.agent-line.error .error-raw-toggle {
+  align-self: flex-start;
+  justify-self: start;
+  width: fit-content;
+  margin-top: 2px;
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: left;
+  text-decoration: underline;
+}
+
+.agent-line.error .error-raw-toggle:hover {
+  color: var(--text-primary);
+}
+
+.agent-line.error .error-raw-body {
+  margin-top: 4px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken, var(--surface-bg));
+  padding: 8px 10px;
+}
+
+.agent-line.error .error-raw-body pre {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
 /* Group chat reads like a messaging thread: members on the left, the user on the right. */
 .conversation.group-chat > .agent-line[data-member]:not(.user, .tool, .error, .subtle, .approval-notice) {
   width: auto;
@@ -195,6 +231,9 @@
   font-size: .95em;
 }
 /* Member bubble. Wide content (code, tables) opts out via data-wide and stays full width. */
+.conversation.group-chat > .agent-line[data-member]:not([data-wide], .user, .tool, .error, .subtle, .approval-notice) {
+  --fold-bg: var(--surface-muted);
+}
 .conversation.group-chat > .agent-line[data-member]:not([data-wide], .user, .tool, .error, .subtle, .approval-notice) .markdown-message {
   width: fit-content;
   max-width: min(100%, 560px);
@@ -207,6 +246,7 @@
 }
 /* The user's own messages sit on the right in their own bubble. */
 .conversation.group-chat > .agent-line.user {
+  --fold-bg: var(--accent-soft);
   width: fit-content;
   max-width: min(calc(100% - 56px), 560px);
   margin-left: auto;
@@ -233,7 +273,7 @@
   background: var(--surface-hover);
   font-size: 11px;
   border-radius: 5px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   padding: 2px 6px;
   font-variant-numeric: tabular-nums;
 }
@@ -271,7 +311,7 @@
 }
 .conversation.group-chat > .agent-line.team-notice .reply-author { margin-left: 0; }
 .conversation.group-chat .foldable.folded::after {
-  background: linear-gradient(transparent, var(--surface-bg));
+  background: linear-gradient(transparent, var(--fold-bg, var(--surface-bg)));
   pointer-events: none;
 }
 .group-chat .reply-actions { margin: 3px 0 0 -5px; }
@@ -337,9 +377,57 @@
 /* ---- Markdown extras ---- */
 .markdown-message a { color: var(--accent-color); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent-color) 40%, transparent); text-underline-offset: 2px; cursor: pointer; }
 .markdown-message a:hover { text-decoration-color: currentColor; }
+.markdown-message .file-ref-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 4px;
+  margin: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--file-ref-color, var(--success, #16805c));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.92em;
+  font-weight: var(--fw-500);
+  line-height: 1.4;
+  vertical-align: -3px;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.markdown-message .markdown-image-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px 1px 4px;
+  border-radius: 5px;
+  vertical-align: -3px;
+  text-decoration: none;
+}
+.markdown-message .markdown-image-link:hover {
+  background: color-mix(in srgb, var(--accent-color) 11%, transparent);
+}
+.markdown-message .file-ref-link:hover {
+  background: color-mix(in srgb, var(--file-ref-color, var(--success, #16805c)) 11%, transparent);
+}
+.markdown-message .file-ref-link:hover .file-ref-label {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 2px;
+}
+.markdown-message .file-ref-link:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 1px;
+}
+.markdown-message .file-ref-icon {
+  flex: none;
+  display: inline-block;
+  vertical-align: -2px;
+}
 .markdown-message em { font-style: italic; }
 .markdown-message del { color: var(--text-muted); }
-.markdown-message h1 { margin: 0; font-size: 1.45em; line-height: 1.35; font-weight: 700; letter-spacing: -.02em; }
+.markdown-message h1 { margin: 0; font-size: 1.45em; line-height: 1.35; font-weight: var(--fw-700); letter-spacing: -.02em; }
 .markdown-message blockquote { margin: 0; padding: 2px 0 2px 14px; border-left: 3px solid var(--border-strong); color: var(--text-secondary); display: grid; gap: 8px; }
 .markdown-message hr { width: 100%; height: 0; margin: 4px 0; border: 0; border-top: 1px solid var(--border-color); }
 .markdown-message li > :is(ul, ol) { margin-top: 4px; padding-left: 20px; }

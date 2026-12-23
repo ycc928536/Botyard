@@ -1,243 +1,270 @@
-import type { AppearanceSettings as AppearanceValue, RunSettings, RunSettingsUpdater } from "../../types/app";
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  AppearanceColorMode,
+  AppearanceFontFamily,
+  AppearanceSettings as AppearanceValue,
+  AppearanceTheme,
+  RunSettings,
+  RunSettingsUpdater
+} from "../../types/app";
 import { defaultRunSettings } from "../../constants";
 import "./appearanceSettings.css";
 
-type ThemeOption = {
-  id: AppearanceValue["theme"];
+type ThemePreset = {
+  id: AppearanceTheme;
   label: string;
-  tone: "light" | "dark" | "system";
 };
 
-const themeOptions: ThemeOption[] = [
-  { id: "system", label: "跟随系统", tone: "system" },
-  { id: "light", label: "浅色", tone: "light" },
-  { id: "warm", label: "暖纸", tone: "light" },
-  { id: "sage", label: "雾凇绿", tone: "light" },
-  { id: "rose-light", label: "柔雾粉", tone: "light" },
-  { id: "dark", label: "深色", tone: "dark" },
-  { id: "graphite", label: "石墨", tone: "dark" },
-  { id: "midnight", label: "午夜", tone: "dark" },
-  { id: "nord", label: "北欧冰蓝", tone: "dark" },
-  { id: "forest", label: "森夜", tone: "dark" },
-  { id: "plum", label: "暮紫", tone: "dark" },
-  { id: "contrast", label: "高对比", tone: "dark" }
+const themePresets: ThemePreset[] = [
+  { id: "forest", label: "森林" },
+  { id: "mint", label: "薄荷" },
+  { id: "honey", label: "蜜蜂" },
+  { id: "parchment", label: "羊皮纸" },
+  { id: "gray", label: "石墨灰" },
+  { id: "ocean", label: "海蓝" },
+  { id: "lavender", label: "紫藤" },
+  { id: "sakura", label: "樱粉" },
+  { id: "bean", label: "护眼·豆绿" },
+  { id: "cream", label: "护眼·米黄" }
 ];
 
-const accentOptions = [
-  { id: "indigo", label: "靛蓝", hex: "#4f46e5" },
-  { id: "blue", label: "蓝色", hex: "#2563eb" },
-  { id: "sky", label: "天蓝", hex: "#0284c7" },
-  { id: "cyan", label: "青色", hex: "#0891b2" },
-  { id: "mint", label: "薄荷", hex: "#0d9488" },
-  { id: "green", label: "绿色", hex: "#059669" },
-  { id: "amber", label: "琥珀", hex: "#d97706" },
-  { id: "orange", label: "橙色", hex: "#ea580c" },
-  { id: "rose", label: "玫瑰", hex: "#e11d48" },
-  { id: "pink", label: "粉色", hex: "#db2777" },
-  { id: "purple", label: "紫色", hex: "#7c3aed" },
-  { id: "slate", label: "铅灰", hex: "#475569" }
-] as const;
-
-type CuratedPreset = {
-  id: string;
-  name: string;
-  note: string;
-  theme: AppearanceValue["theme"];
-  accentColor: string;
-  bg: string;
-  panel: string;
-  accent: string;
-};
-
-const curatedPresets: CuratedPreset[] = [
-  { id: "geek-dark", name: "极客深空", note: "深色 · 青色", theme: "dark", accentColor: "cyan", bg: "#101114", panel: "#1d2026", accent: "#67e8f9" },
-  { id: "frost-indigo", name: "霜白靛蓝", note: "浅色 · 靛蓝", theme: "light", accentColor: "indigo", bg: "#f5f6f8", panel: "#ffffff", accent: "#4f46e5" },
-  { id: "warm-ink", name: "暖纸青墨", note: "暖纸 · 薄荷", theme: "warm", accentColor: "mint", bg: "#f7f2ea", panel: "#fffaf3", accent: "#0d9488" },
-  { id: "midnight-amber", name: "午夜琥珀", note: "午夜 · 琥珀", theme: "midnight", accentColor: "amber", bg: "#08111f", panel: "#132238", accent: "#fbbf24" },
-  { id: "nord-sky", name: "北欧冰川", note: "北欧 · 天蓝", theme: "nord", accentColor: "sky", bg: "#1c222d", panel: "#273040", accent: "#38bdf8" },
-  { id: "forest-emerald", name: "森夜松影", note: "森夜 · 绿色", theme: "forest", accentColor: "green", bg: "#0c1714", panel: "#162923", accent: "#34d399" },
-  { id: "plum-nebula", name: "暮紫星云", note: "暮紫 · 紫色", theme: "plum", accentColor: "purple", bg: "#151020", panel: "#231a35", accent: "#c4b5fd" },
-  { id: "sage-tea", name: "雾凇清茶", note: "雾凇 · 绿色", theme: "sage", accentColor: "green", bg: "#eef3ef", panel: "#fbfdfb", accent: "#059669" }
+const colorModeOptions: { id: AppearanceColorMode; label: string }[] = [
+  { id: "light", label: "浅色" },
+  { id: "dark", label: "深色" },
+  { id: "system", label: "跟随系统" }
 ];
 
-const fontSizeOptions: { id: AppearanceValue["fontSize"]; label: string; hint: string }[] = [
-  { id: "small", label: "小", hint: "紧凑阅读" },
-  { id: "normal", label: "标准", hint: "推荐默认" },
-  { id: "large", label: "大", hint: "舒适护眼" }
+const fontStyleOptions: { id: AppearanceFontFamily; label: string }[] = [
+  { id: "sans", label: "无衬线（默认）" },
+  { id: "serif", label: "衬线" },
+  { id: "mono", label: "等宽" }
 ];
+
+const curatedFontOptions: { id: AppearanceFontFamily; label: string }[] = [
+  { id: "PingFang SC", label: "苹方 (PingFang SC)" },
+  { id: "Hiragino Sans GB", label: "冬青黑体 (Hiragino Sans GB)" },
+  { id: "Songti SC", label: "华文宋体 (Songti SC)" },
+  { id: "Kaiti SC", label: "华文楷体 (Kaiti SC)" },
+  { id: "Yuanti SC", label: "华文圆体 (Yuanti SC)" },
+  { id: "SF Pro Text", label: "SF Pro" },
+  { id: "Inter", label: "Inter" },
+  { id: "JetBrains Mono", label: "JetBrains Mono" },
+  { id: "Menlo", label: "Menlo" },
+  { id: "Georgia", label: "Georgia" }
+];
+
+const fontSizeOptions: { id: AppearanceValue["fontSize"]; label: string }[] = [
+  { id: "xsmall", label: "更小" },
+  { id: "small", label: "小" },
+  { id: "normal", label: "中" },
+  { id: "large", label: "大" }
+];
+
+function ColorModeIcon({ mode }: { mode: AppearanceColorMode }) {
+  if (mode === "dark") {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M13.2 9.6A5.5 5.5 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8Z" />
+      </svg>
+    );
+  }
+  if (mode === "system") {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="2" y="2.5" width="12" height="8.5" rx="1.6" />
+        <path d="M5.5 13.5h5M8 11v2.5" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="2.7" />
+      <path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" />
+    </svg>
+  );
+}
 
 export function AppearanceSettings({ settings, onChange }: { settings: RunSettings; onChange: (updater: RunSettingsUpdater) => void }) {
   const { appearance } = settings;
+  const [systemFonts, setSystemFonts] = useState<string[]>([]);
   const patchAppearance = (delta: Partial<AppearanceValue>) =>
     onChange((current) => ({ ...current, appearance: { ...current.appearance, ...delta } }));
 
-  const activeThemeLabel = themeOptions.find((t) => t.id === appearance.theme)?.label ?? appearance.theme;
-  const activeAccentLabel = accentOptions.find((c) => c.id === appearance.accentColor)?.label ?? appearance.accentColor;
+  useEffect(() => {
+    let active = true;
+    void invoke<string[]>("list_system_fonts")
+      .then((fonts) => {
+        if (active && Array.isArray(fonts)) setSystemFonts(fonts);
+      })
+      .catch(() => {
+        // Ignore outside Tauri
+      });
+    return () => { active = false; };
+  }, []);
+
+  const curatedIds = new Set([...fontStyleOptions, ...curatedFontOptions].map((item) => item.id.toLowerCase()));
+  const extraSystemFonts = systemFonts.filter((name) => !curatedIds.has(name.toLowerCase()));
+
+  const previewTone = appearance.colorMode === "dark" ? "dark" : "light";
 
   return (
     <div className="settings-stack appearance-page">
-      {/* 实时效果预览 */}
-      <section className="settings-card appearance-preview-card" aria-label="外观实时预览">
-        <div className="appearance-card-head">
-          <div>
-            <h3>实时预览</h3>
-            <p>{activeThemeLabel} · {activeAccentLabel} · {appearance.fontSize === "small" ? "小字号" : appearance.fontSize === "large" ? "大字号" : "标准字号"}{appearance.compactMode ? " · 紧凑" : ""}</p>
-          </div>
-          <button
-            type="button"
-            className="reset-appearance-btn"
-            onClick={() => onChange((current) => ({ ...current, appearance: defaultRunSettings.appearance }))}
-          >
-            重置外观到默认
-          </button>
-        </div>
-        <div className="appearance-preview-frame" aria-hidden="true">
-          <div className="preview-sidebar">
-            <span className="preview-dot-row"><i /><i /><i /></span>
-            <span className="preview-nav-item active" />
-            <span className="preview-nav-item" />
-            <span className="preview-nav-item short" />
-          </div>
-          <div className="preview-canvas">
-            <div className="preview-bubble user">帮我检查一下主题配色与对比度</div>
-            <div className="preview-bubble assistant">
-              <span className="preview-tag">已完成</span>
-              已同步 <code>theme</code> 与强调色变量，亮暗切换自然清晰。
-            </div>
-            <div className="preview-composer">
-              <span>继续输入任务…</span>
-              <span className="preview-send">↑</span>
-            </div>
-          </div>
-        </div>
-      </section>
+      <div className="appearance-section-label">界面样式</div>
 
-      {/* 精选配色搭配 */}
-      <section className="settings-card">
-        <div className="appearance-card-head">
-          <div>
-            <h3>精选搭配</h3>
-            <p>一键应用协调的主题背景与强调色组合</p>
-          </div>
-        </div>
-        <div className="appearance-presets" role="group" aria-label="精选搭配">
-          {curatedPresets.map((preset) => {
-            const active = appearance.theme === preset.theme && appearance.accentColor === preset.accentColor;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                className={`appearance-preset-card ${active ? "active" : ""}`}
-                aria-pressed={active}
-                onClick={() => patchAppearance({ theme: preset.theme, accentColor: preset.accentColor })}
+      <section className="settings-card appearance-sheet">
+        {/* 主题模式 */}
+        <div className="appearance-row appearance-theme-block">
+          <div className="appearance-row-head">
+            <div className="appearance-row-copy">
+              <h3>主题模式</h3>
+              <p>选择界面主题和亮暗模式。</p>
+            </div>
+
+            <div className="appearance-mode-select-wrap">
+              <span className="appearance-mode-icon"><ColorModeIcon mode={appearance.colorMode} /></span>
+              <select
+                aria-label="亮暗模式"
+                className="appearance-select appearance-mode-select"
+                value={appearance.colorMode}
+                onChange={(event) => patchAppearance({ colorMode: event.target.value as AppearanceColorMode })}
               >
-                <span className="preset-swatches" aria-hidden="true">
-                  <i style={{ background: preset.bg }} />
-                  <i style={{ background: preset.panel }} />
-                  <i style={{ background: preset.accent }} />
-                </span>
-                <span className="preset-meta">
-                  <strong>{preset.name}</strong>
-                  <small>{preset.note}</small>
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* 主题模式 */}
-      <section className="settings-card">
-        <div className="appearance-card-head">
-          <div>
-            <h3>主题模式</h3>
-            <p>支持浅色、深色、护眼与高对比 12 套界面主题</p>
-          </div>
-        </div>
-        <div className="theme-options appearance-theme-grid" role="group" aria-label="主题模式">
-          {themeOptions.map(({ id, label }) => (
-            <button
-              className={appearance.theme === id ? "active" : ""}
-              key={id}
-              type="button"
-              aria-label={label}
-              aria-pressed={appearance.theme === id}
-              onClick={() => patchAppearance({ theme: id })}
-            >
-              <span className={`theme-mini-window theme-swatch ${id}`} aria-hidden="true">
-                <i className="mini-side" />
-                <i className="mini-main"><b /></i>
-              </span>
-              <span className="theme-label">{label}</span>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {/* 强调色 */}
-      <section className="settings-card">
-        <div className="appearance-card-head">
-          <div>
-            <h3>强调色</h3>
-            <p>应用于主按钮、选中状态、焦点边框与高亮标记</p>
-          </div>
-        </div>
-        <div className="color-options appearance-color-grid" role="group" aria-label="强调色">
-          {accentOptions.map(({ id, label, hex }) => (
-            <button
-              aria-label={label}
-              aria-pressed={appearance.accentColor === id}
-              className={`${appearance.accentColor === id ? "active" : ""} ${id}`}
-              key={id}
-              type="button"
-              onClick={() => patchAppearance({ accentColor: id })}
-            >
-              <span style={{ background: hex }} aria-hidden="true" />
-              {label}
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {/* 排版与密度 */}
-      <section className="settings-card appearance-density-card">
-        <div className="appearance-card-head">
-          <div>
-            <h3>排版与界面密度</h3>
-            <p>根据屏幕尺寸与阅读习惯调整字号与留白</p>
-          </div>
-        </div>
-        <div className="appearance-density-grid">
-          <div className="appearance-fontsize-block">
-            <span className="appearance-field-title">字体大小</span>
-            <div className="appearance-fontsize-group" role="group" aria-label="字体大小">
-              {fontSizeOptions.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={appearance.fontSize === item.id ? "active" : ""}
-                  aria-pressed={appearance.fontSize === item.id}
-                  onClick={() => patchAppearance({ fontSize: item.id })}
-                >
-                  <strong>{item.label}</strong>
-                  <small>{item.hint}</small>
-                </button>
-              ))}
+                {colorModeOptions.map((item) => (
+                  <option key={item.id} value={item.id}>{item.label}</option>
+                ))}
+              </select>
             </div>
           </div>
 
-          <label className="toggle-row appearance-compact-toggle">
+          <div className="theme-options appearance-theme-cards" role="group" aria-label="主题模式" data-preview-tone={previewTone}>
+            {themePresets.map(({ id, label }) => {
+              const active = appearance.theme === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className={`theme-card-btn ${active ? "active" : ""}`}
+                  aria-label={label}
+                  aria-pressed={active}
+                  onClick={() => patchAppearance({ theme: id, accentColor: "auto" })}
+                >
+                  <span className={`theme-card-preview theme-preview-${id} ${active ? "active" : ""}`} aria-hidden="true">
+                    <span className="theme-preview-top">
+                      <span className="theme-preview-bars">
+                        <i className="bar-accent" />
+                        <i className="bar-subtle" />
+                      </span>
+                      <span className={`theme-preview-radio ${active ? "checked" : ""}`} />
+                    </span>
+                    <span className="theme-preview-sheet">
+                      <i className="line-primary" />
+                      <i className="line-secondary" />
+                    </span>
+                  </span>
+                  <span className="theme-card-label">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 字体 */}
+        <div className="appearance-row appearance-inline-row">
+          <div className="appearance-row-copy">
+            <h3>字体</h3>
+            <p>支持通用风格、精选字体与本机已安装的所有系统字体。</p>
+          </div>
+          <select
+            aria-label="字体"
+            className="appearance-select appearance-font-select"
+            value={appearance.fontFamily}
+            onChange={(event) => patchAppearance({ fontFamily: event.target.value })}
+          >
+            <optgroup label="通用风格">
+              {fontStyleOptions.map((item) => (
+                <option key={item.id} value={item.id}>{item.label}</option>
+              ))}
+            </optgroup>
+            <optgroup label="精选字体">
+              {curatedFontOptions.map((item) => (
+                <option key={item.id} value={item.id}>{item.label}</option>
+              ))}
+            </optgroup>
+            {extraSystemFonts.length > 0 && (
+              <optgroup label={`本机字体 (${extraSystemFonts.length})`}>
+                {extraSystemFonts.map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+        </div>
+
+        {/* 文字大小 */}
+        <div className="appearance-row appearance-inline-row">
+          <div className="appearance-row-copy">
+            <h3>文字大小</h3>
+            <p>缩放整个界面的文字和控件。</p>
+          </div>
+          <select
+            aria-label="文字大小"
+            className="appearance-select"
+            value={appearance.fontSize}
+            onChange={(event) => patchAppearance({ fontSize: event.target.value as AppearanceValue["fontSize"] })}
+          >
+            {fontSizeOptions.map((item) => (
+              <option key={item.id} value={item.id}>{item.label}</option>
+            ))}
+          </select>
+        </div>
+
+        {/* 文字调细 */}
+        <div className="appearance-row appearance-inline-row">
+          <div className="appearance-row-copy">
+            <h3>文字调细</h3>
+            <p>减轻标题、按钮和列表里的粗字。</p>
+          </div>
+          <label className="appearance-switch">
+            <input
+              aria-label="文字调细"
+              checked={appearance.thinText ?? false}
+              type="checkbox"
+              onChange={(event) => patchAppearance({ thinText: event.target.checked })}
+            />
+            <span className="appearance-switch-track" aria-hidden="true" />
+          </label>
+        </div>
+
+        {/* 紧凑模式 */}
+        <div className="appearance-row appearance-inline-row">
+          <div className="appearance-row-copy">
+            <h3>紧凑模式</h3>
+            <p>减少列表、卡片与消息间距，同屏显示更多内容。</p>
+          </div>
+          <label className="appearance-switch">
             <input
               aria-label="紧凑模式"
               checked={appearance.compactMode}
               type="checkbox"
               onChange={(event) => patchAppearance({ compactMode: event.target.checked })}
             />
-            <span>
-              <strong>紧凑模式</strong>
-              <small>减少列表、卡片与消息间距，同屏显示更多内容</small>
-            </span>
+            <span className="appearance-switch-track" aria-hidden="true" />
           </label>
+        </div>
+
+        {/* 重置默认 */}
+        <div className="appearance-row appearance-inline-row">
+          <div className="appearance-row-copy">
+            <h3>恢复默认外观</h3>
+            <p>将主题、亮暗模式与排版设置还原为默认配置。</p>
+          </div>
+          <button
+            type="button"
+            className="reset-appearance-btn"
+            onClick={() => onChange((current) => ({ ...current, appearance: defaultRunSettings.appearance }))}
+          >
+            重置默认
+          </button>
         </div>
       </section>
     </div>

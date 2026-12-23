@@ -173,7 +173,7 @@
 .thread-needs-you { color: var(--accent-contrast); background: var(--accent-color); border-radius: 999px; padding: 0 7px; width: fit-content; }
 
 .bot-section { display: grid; gap: 2px; margin: 4px 0 8px; padding: 0 2px; }
-.bot-section h3 { margin: 4px 8px; font-size: 11px; font-weight: 600; color: var(--text-secondary); letter-spacing: .04em; }
+.bot-section h3 { margin: 4px 8px; font-size: 11px; font-weight: var(--fw-600); color: var(--text-secondary); letter-spacing: .04em; }
 .bot-section p { margin: 2px 8px; font-size: 11px; color: var(--text-secondary); }
 .bot-row-item {
   display: flex; align-items: center; gap: 9px; width: 100%; padding: 6px 8px;
@@ -187,7 +187,7 @@
 .bot-row-text { flex: 1; min-width: 0; display: grid; }
 .bot-row-text strong { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot-row-text small { font-size: 11px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-row-badge { flex: none; font-size: 11px; font-weight: 500; color: var(--accent-contrast); background: var(--accent-color); border-radius: 999px; padding: 1px 7px; }
+.bot-row-badge { flex: none; font-size: 11px; font-weight: var(--fw-500); color: var(--accent-contrast); background: var(--accent-color); border-radius: 999px; padding: 1px 7px; }
 
 .sidebar .bot-section { flex: none; margin: 0 0 12px; }
 .sidebar .bot-row-item { min-width: 0; }
@@ -233,12 +233,12 @@
 }
 .sidebar .project-dialog[open] { animation: dialog-in var(--transition-slow, 220ms) var(--ease-out, ease-out) both; }
 .project-dialog::backdrop { background: var(--overlay, rgba(15, 23, 42, 0.36)); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
-.project-dialog h3 { margin: 0 0 12px; font-size: 16px; font-weight: 650; }
+.project-dialog h3 { margin: 0 0 12px; font-size: 16px; font-weight: var(--fw-650); }
 .project-dialog p { margin: 0 0 16px; line-height: 1.6; color: var(--text-secondary); }
 .project-dialog footer { display: flex; justify-content: end; gap: 8px; margin-top: 16px; }
-.project-dialog button { height: 34px; padding: 0 14px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--surface-bg); color: var(--text-primary); font-size: 13px; font-weight: 500; }
+.project-dialog button { height: 34px; padding: 0 14px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--surface-bg); color: var(--text-primary); font-size: 13px; font-weight: var(--fw-500); }
 .project-dialog button:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border-strong); }
-.project-dialog button[type=submit] { border-color: transparent; color: var(--accent-contrast); background: var(--accent-color); font-weight: 600; }
+.project-dialog button[type=submit] { border-color: transparent; color: var(--accent-contrast); background: var(--accent-color); font-weight: var(--fw-600); }
 .project-dialog button[type=submit]:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-color) 88%, #000); }
 .project-dialog input, .project-options input {
   width: 100%; height: 36px; color: inherit; background: var(--surface-muted); border: 1px solid var(--border-color);
@@ -256,16 +256,17 @@
   min-height: 38px;
   margin-bottom: 6px;
   padding: 8px 10px;
-  border: none;
+  border: 1px solid color-mix(in srgb, var(--accent-color) 50%, var(--border-strong));
   border-radius: 10px;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
   text-align: left;
   color: var(--text-primary);
-  background: color-mix(in srgb, var(--accent-color) 9%, var(--surface-bg));
+  background: var(--surface-bg);
+  box-shadow: var(--shadow-xs);
 }
 .sidebar .sidebar-new-chat svg { color: var(--accent-color); }
-.sidebar .sidebar-new-chat:hover { background: color-mix(in srgb, var(--accent-color) 16%, var(--surface-bg)); }
+.sidebar .sidebar-new-chat:hover { background: color-mix(in srgb, var(--accent-color) 10%, var(--surface-bg)); }
 .sidebar .workspace-tools .sidebar-search input:not(:focus) {
   border-color: transparent;
   background: transparent;
@@ -283,7 +284,7 @@
 .sidebar .project-list h3 {
   margin: 0 8px;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   color: var(--text-muted);
 }
 .sidebar .project-add-btn {
@@ -297,7 +298,7 @@
   background: transparent;
   color: var(--text-secondary);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   white-space: nowrap;
 }
 .sidebar .project-add-btn:hover {
@@ -328,7 +329,7 @@
   background: transparent;
   color: var(--text-secondary);
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   white-space: nowrap;
 }
 
@@ -339,13 +340,13 @@
 .sidebar .sidebar-mode-tabs button[aria-pressed="true"] {
   background: var(--surface-bg);
   color: var(--text-primary);
-  font-weight: 600;
+  font-weight: var(--fw-600);
   box-shadow: var(--shadow-xs);
 }
 
 .sidebar .sidebar-tab-count {
   font-size: 11px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
@@ -358,7 +359,7 @@
   background: var(--accent-color);
   color: var(--accent-contrast);
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
   font-style: normal;
   line-height: 16px;
   text-align: center;
@@ -444,7 +445,7 @@
 }
 .group-sessions-list button span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group-sessions-list button:hover { background: var(--surface-hover); color: var(--text-primary); }
-.group-sessions-list button[aria-current=page] { background: var(--accent-soft); color: var(--accent-color); font-weight: 600; }
+.group-sessions-list button[aria-current=page] { background: var(--accent-soft); color: var(--accent-color); font-weight: var(--fw-600); }
 .sidebar .group-fold svg { transition: transform var(--transition-fast); }
 .sidebar .group-fold[aria-expanded=true] svg { transform: rotate(90deg); }
 .sidebar .group-sessions-list button {

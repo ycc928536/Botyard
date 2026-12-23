@@ -1,0 +1,32 @@
+.share-chat {
+  width: min(512px, 94vw);
+  max-height: 90vh;
+  padding: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--app-bg);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-xl);
+  font: 13px/1.55 system-ui;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.share-chat::backdrop { background: #18181829; backdrop-filter: blur(6px); }
+.share-chat header, .share-chat footer { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; }
+.share-chat header strong { font-size: 15px; }
+.share-chat header div div, .share-chat small { color: var(--text-muted); font-size: 12px; }
+.share-chat fieldset { background: var(--surface-bg); border: none; border-radius: 9px; padding: 16px 12px; margin: 0; min-width: 0; }
+.share-chat select { display: block; width: 100%; border: 1px solid var(--border-color); background: var(--surface-bg); color: inherit; border-radius: 8px; padding: 6px 10px; margin-top: 8px; }
+.share-chat details { margin: 12px 0; }
+.share-chat summary { cursor: pointer; }
+.share-chat button { border: none; border-radius: 7px; padding: 5px 12px; color: inherit; background: transparent; }
+.share-chat header button { font-size: 20px; padding: 0 6px; }
+.share-chat button:hover, .share-list label:hover { background: var(--surface-hover); }
+.share-chat footer { justify-content: flex-end; gap: 8px; padding: 10px 0 2px; }
+.share-chat footer button:last-child { background: var(--text-primary); color: var(--surface-bg); min-width: 82px; }
+.share-chat button:disabled { opacity: .45; }
+.share-chat p { color: var(--danger); }
+.share-list { overflow: auto; max-height: 34vh; }
+.share-list label { display: flex; align-items: flex-start; white-space: pre-wrap; padding: 8px 4px; gap: 6px; cursor: pointer; border-top: 1px solid var(--border-color); }
+.share-list input { accent-color: var(--accent-color); }

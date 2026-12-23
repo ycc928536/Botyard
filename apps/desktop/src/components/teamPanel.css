@@ -76,7 +76,7 @@
   gap: 7px;
 }
 .team-disclosure, .team-plan-toggle { white-space: nowrap; }
-.team-disclosure strong, .team-plan-toggle strong, .team-steps b { color: var(--text-primary); font-weight: 600; }
+.team-disclosure strong, .team-plan-toggle strong, .team-steps b { color: var(--text-primary); font-weight: var(--fw-600); }
 .team-disclosure[aria-expanded=false] svg, .team-plan-toggle[aria-expanded=false] svg { transform: rotate(-90deg); }
 .team-panel [role=status] { order: 1; margin-left: auto; color: var(--accent-color); font-variant-numeric: tabular-nums; }
 .team-roles {
@@ -138,9 +138,9 @@
 .team-step-task { margin-left: 8px; white-space: pre-wrap; }
 .team-steps summary { cursor: pointer; color: var(--accent-color); }
 .team-decisions { justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border-color); background: var(--surface-muted); }
-.team-plan .team-decisions button { height: 30px; padding: 0 12px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--surface-bg); color: var(--text-primary); font-weight: 500; }
+.team-plan .team-decisions button { height: 30px; padding: 0 12px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--surface-bg); color: var(--text-primary); font-weight: var(--fw-500); }
 .team-plan .team-decisions button:enabled:hover { background: var(--surface-hover); border-color: var(--border-strong); }
-.team-plan .team-decisions button:last-child { border-color: transparent; color: var(--accent-contrast); background: var(--accent-color); font-weight: 600; }
+.team-plan .team-decisions button:last-child { border-color: transparent; color: var(--accent-contrast); background: var(--accent-color); font-weight: var(--fw-600); }
 .team-plan .team-decisions button:last-child:enabled:hover { background: color-mix(in srgb, var(--accent-color) 88%, #000); filter: none; }
 .group-sessions { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .group-sessions select {
@@ -148,7 +148,7 @@
   appearance: none;
   font: inherit;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   height: 28px;
   max-width: min(22vw, 180px);
   padding: 0 24px 0 9px;
@@ -171,7 +171,7 @@
 .avatar-stack { display: inline-flex; flex: none; }
 .avatar-stack-item {
   width: 22px; height: 22px; display: grid; place-items: center; flex: none; margin-left: -6px;
-  border: 2px solid var(--surface-bg); border-radius: 50%; font-size: 10.5px; font-weight: 600;
+  border: 2px solid var(--surface-bg); border-radius: 50%; font-size: 10.5px; font-weight: var(--fw-600);
 }
 .avatar-stack-item:first-child { margin-left: 0; }
 .avatar-stack-more { background: var(--surface-hover); color: var(--text-secondary); font-size: 10px; }
@@ -180,7 +180,7 @@
 .group-avatar { position: relative; display: block !important; width: 30px; height: 30px; border-radius: 0 !important; background: none !important; }
 .group-avatar-item {
   position: absolute; width: 17px; height: 17px; display: grid; place-items: center; border-radius: 50%;
-  border: 1.5px solid var(--surface-bg); font-size: 8.5px; font-weight: 600; line-height: 1;
+  border: 1.5px solid var(--surface-bg); font-size: 8.5px; font-weight: var(--fw-600); line-height: 1;
 }
 .group-avatar[data-count="1"] .group-avatar-item { inset: 3px; width: 24px; height: 24px; font-size: 11px; }
 .group-avatar-item:nth-child(1) { top: 0; left: 0; }

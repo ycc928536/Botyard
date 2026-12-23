@@ -129,7 +129,7 @@ form.composer select.chat-project {
   color: inherit;
   font: inherit;
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   text-overflow: ellipsis;
   cursor: pointer;
 }
@@ -162,7 +162,7 @@ form.composer .model-summary {
   border-radius: 8px !important;
   padding: 0 8px;
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   color: var(--text-secondary) !important;
   background: transparent !important;
 }
@@ -203,7 +203,7 @@ form.composer .context-launcher .wb-launch {
   background: transparent;
   color: var(--text-muted);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -234,9 +234,9 @@ form.composer .composer-sep {
 
 /* Permission dropdown menu */
 form.composer .permission-menu {
-  max-height: min(38vh, 300px);
+  max-height: min(52vh, 380px);
   overflow-y: auto;
-  width: 188px;
+  width: 288px;
   border-radius: 12px;
 }
 
@@ -245,7 +245,19 @@ form.composer .permission-menu button {
   align-items: center;
   justify-content: space-between;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
+}
+
+form.composer .permission-option {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+}
+
+form.composer .permission-option small {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 400;
 }
 
 form.composer button:focus-visible {
@@ -318,7 +330,7 @@ form.composer .composer-context-chip {
 }
 
 form.composer .composer-context-chip strong {
-  font-weight: 500;
+  font-weight: var(--fw-500);
 }
 
 form.composer .composer-context-chip button {
@@ -429,3 +441,46 @@ form.composer .group-mentions [aria-selected="true"] {
   margin-left: auto;
   color: var(--text-secondary);
 }
+
+/* Add-context menu and chips */
+.context-add { position: relative; display: inline-flex; }
+.context-add-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 40;
+  display: grid;
+  gap: 2px;
+  width: 260px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--surface-bg);
+  padding: 6px;
+  box-shadow: var(--shadow-modal, 0 18px 46px rgb(0 0 0 / 22%));
+}
+.context-add-menu button {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  padding: 8px 10px;
+  color: var(--text-primary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.context-add-menu button:hover, .context-add-menu button:focus-visible { background: var(--surface-hover); outline: none; }
+.context-add-menu span { display: grid; gap: 1px; }
+.context-add-menu small { color: var(--text-muted); font-size: 11.5px; }
+.composer-context-name { display: grid; min-width: 0; }
+
+.group-mentions .skill-summary {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+form.composer .group-mentions[aria-label="技能"] { grid-template-columns: minmax(0, 1fr); }
+.group-mentions[aria-label="技能"] strong { overflow-wrap: anywhere; text-align: left; }
