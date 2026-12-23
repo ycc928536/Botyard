@@ -1,3 +1,4 @@
+import { isHostNotice } from "@app/protocol";
 import { restorePlan, savePlan, type SavedResult, type TeamRecovery } from "./teamRecovery";
 import { supportLines } from "./teamSupport";
 import { excerpt,references } from "./turnRequest";
@@ -8,7 +9,10 @@ import type { AgentClient, AgentEvent, AgentSubmitRequest } from "../services/ag
 import { loadGitDiffSummary } from "../services/gitDiff";
 import type { TeamProgress } from "../components/TeamPanel";
 import type { ChangedFile } from "../types/app";
-import { buildBotPreamble } from "./botPreamble";
+import { botRuntime } from "./botPolicy";
+import { buildReadOnlyPreamble } from "./botPreamble";
+import { composeTurnPrompt, promptMode } from "./systemPrompts";
+import type { BundledTurn } from "./bundledSkills";
 import type { Bot } from "./bots";
 import {
   directAssignments, mentionedMembers, parsePlan, planWaves, planningPrompt, teamContext,
@@ -20,6 +24,8 @@ type Options = {
   codex?: boolean;
   route?: (bot:Bot,input:AgentSubmitRequest,readOnly:boolean,onSwitch:()=>void) => {client:AgentClient;request:AgentSubmitRequest};
   bots: Bot[];
+  /** The member's own bundled skills; only asked for turns that may write. */
+  bundled?: (bot:Bot,turn:{tools:AgentSubmitRequest["tools"];cwd?:string}) => Promise<BundledTurn>;
   client: AgentClient;
   request: AgentSubmitRequest;
   history: string;
@@ -112,6 +118,10 @@ export async function* runTeam(options: Options): AsyncGenerator<AgentEvent> {
   async function* attemptTurn(bot:Bot,prompt:string,readOnly:boolean,started:()=>void,sink?:{text:string},path?:string):AsyncGenerator<AgentEvent,string> {
     if (cancelled()) return "";
     if (!options.route && options.codex && bot.noTools) throw new Error(bot.name + " 仅支持 Claude SDK 对话模式");
+    const skills = readOnly ? undefined : await options.bundled?.(bot, {
+      tools: bot.noTools ? [] : request.tools, cwd: bot.noTools ? undefined : path ?? request.cwd,
+    });
+    if (cancelled()) return "";
     const turnRequest: AgentSubmitRequest = {
       ...(readOnly ? {
         // Keep cwd and the user's settings: a turn with no cwd and no tools is treated as a project-free chat, which loads no
@@ -125,15 +135,24 @@ export async function* runTeam(options: Options): AsyncGenerator<AgentEvent> {
       ...(bot.noTools ? {cwd:undefined, botHome:undefined, tools:[], allowedTools:[], mcpServers:{}, settingSources:[], sdkOptions:undefined} : {}),
       ...(path && !bot.noTools ? {cwd:path, additionalDirectories:undefined,workspaceMode:"shared" as const} : {}),
       sessionId: undefined, continue: false, resumeSessionAt: undefined,
-      prompt, systemPrompt: readOnly ? "你的角色是「" + bot.name + "」。你是团队的只读协作者。仅根据用户消息和所提供的资料规划、审查或总结，不调用工具，不访问文件。信息不足时明确说明。" : [request.systemPrompt, buildBotPreamble(bot,{project:request.cwd,query:request.prompt+"\n"+prompt.slice(-800)})].join("\n\n")
+      bundledSkills: skills?.bundledSkills, ...(skills?.skills ? { skills: skills.skills } : {}),
+      prompt
     };
+    // Judged on the request as it will run, with this member's folder and tools.
+    const onCodex = botRuntime(bot, options.codex ? "codex" : "sdk") === "codex";
+    turnRequest.systemPrompt = readOnly ? buildReadOnlyPreamble(bot) : composeTurnPrompt({
+      mode: promptMode({ bot, cwd: turnRequest.cwd, tools: turnRequest.tools, permissionMode: turnRequest.permissionMode, codex: onCodex }),
+      codex: onCodex,
+      userPrompt: request.systemPrompt ?? "", bot, project: request.cwd, query: request.prompt + "\n" + prompt.slice(-800),
+      inlineSkills: skills?.inline, team: true,
+    });
     let text = "";
     let result: string | undefined;
     const scope = crypto.randomUUID() + ":";
     const route = options.route?.(bot,turnRequest,readOnly,started) ?? {client,request:turnRequest};
     const stream = route.client.submit(route.request);
     for await (const event of stream) {
-      if (!["session_start","result","error"].includes(event.type)) started();
+      if (!["session_start","result","error"].includes(event.type) && !isHostNotice(event)) started();
       if (cancelled()) return "";
       if (event.type === "error") throw new Error(bot.name + " · " + event.message);
       if (event.type === "result") {
@@ -142,7 +161,7 @@ export async function* runTeam(options: Options): AsyncGenerator<AgentEvent> {
         const apiFailure = [result, text].find(value => /^API Error:.*(?:CERTIFICATE|Unable to connect to API)/i.test(value.trim()));
         if (apiFailure) throw new Error(bot.name + " · " + apiFailure);
       } else if (event.type === "text_delta") {
-        text += event.text;
+        if (!event.parentToolUseId) text += event.text;
         if (!readOnly && !sink) yield event;
       } else if (event.type !== "session_start") {
         if (readOnly) {

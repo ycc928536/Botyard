@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunSettings } from "../types/app";
-import { loadRunSettings, persistRunSettings, sanitizeSettingsForStorage } from "./settingsStore";
+import { loadRunSettings, normalizeRunSettings, persistRunSettings, sanitizeSettingsForStorage } from "./settingsStore";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 
@@ -21,8 +21,10 @@ const defaultSettings: RunSettings = {
     }
   ],
   appearance: {
-    theme: "system",
-    accentColor: "indigo",
+    theme: "parchment",
+    colorMode: "light",
+    accentColor: "auto",
+    fontFamily: "sans",
     fontSize: "normal",
     compactMode: false
   },
@@ -42,9 +44,7 @@ const defaultSettings: RunSettings = {
   agentProgressSummaries: false,
   continueSession: false,
   forkSession: false,
-  resumeSessionAt: "",
   persistSession: true,
-  enableFileCheckpointing: false,
   sandbox: "",
   thinking: "",
   effort: "",
@@ -52,12 +52,11 @@ const defaultSettings: RunSettings = {
   maxBudgetUsd: "",
   taskBudgetTotal: "200000",
   plugins: "",
+  skillsMode: "default",
   skills: "",
   settingsJson: "",
   managedSettingsJson: "",
   settingSources: "",
-  promptSuggestions: false,
-  includeHookEvents: false,
   debug: false,
   debugFile: "",
   extraArgs: "",
@@ -65,9 +64,7 @@ const defaultSettings: RunSettings = {
   pathToClaudeCodeExecutable: "",
   executable: "",
   executableArgs: "",
-  outputFormat: "",
   toolConfig: "",
-  permissionPromptToolName: "",
   planModeInstructions: "",
   sdkOptionsJson: ""
 };
@@ -95,7 +92,7 @@ describe("settings store", () => {
         name: "GitHub",
         command: "npx -y @modelcontextprotocol/server-github",
         env: [
-          "ROOT=/Users/matrixy/project",
+          "ROOT=/Users/dev/project",
           "GITHUB_TOKEN=ghp_live_secret",
           "ANTHROPIC_API_KEY=sk-ant-secret",
           "SESSION=sk-looks-secret"
@@ -104,7 +101,7 @@ describe("settings store", () => {
       }]
     });
 
-    expect(sanitized.mcpServers[0].env).toContain("ROOT=/Users/matrixy/project");
+    expect(sanitized.mcpServers[0].env).toContain("ROOT=/Users/dev/project");
     expect(sanitized.mcpServers[0].env).toContain("GITHUB_TOKEN=[redacted]");
     expect(sanitized.mcpServers[0].env).toContain("ANTHROPIC_API_KEY=[redacted]");
     expect(sanitized.mcpServers[0].env).toContain("SESSION=[redacted]");
@@ -136,14 +133,14 @@ describe("settings store", () => {
           id: "mcp-filesystem",
           name: "Filesystem",
           command: "npx -y @modelcontextprotocol/server-filesystem",
-          env: "ROOT=/Users/matrixy",
+          env: "ROOT=/Users/dev",
           enabled: true
         }
       ],
-      cwd: "/Users/matrixy/project",
+      cwd: "/Users/dev/project",
       maxTurns: 7,
       permissionMode: "acceptEdits",
-      additionalDirectories: "/Users/matrixy/shared\n/Users/matrixy/docs",
+      additionalDirectories: "/Users/dev/shared\n/Users/dev/docs",
       tools: "preset:claude_code",
       toolAliases: JSON.stringify({ Bash: "mcp__workspace__bash" }),
       agent: "planner",
@@ -159,22 +156,18 @@ describe("settings store", () => {
       agentProgressSummaries: true,
       continueSession: true,
       forkSession: true,
-      resumeSessionAt: "message-uuid",
       persistSession: false,
-      enableFileCheckpointing: true,
       sandbox: JSON.stringify({ enabled: true, autoAllowBashIfSandboxed: true }),
       thinking: JSON.stringify({ type: "adaptive" }),
       effort: "high",
       maxThinkingTokens: "4096",
       maxBudgetUsd: "2.5",
       taskBudgetTotal: "12000",
-      plugins: JSON.stringify([{ type: "local", path: "/Users/matrixy/plugin" }]),
+      plugins: JSON.stringify([{ type: "local", path: "/Users/dev/plugin" }]),
       skills: "all",
       settingsJson: JSON.stringify({ permissions: { allow: ["Read(*)"] } }),
       managedSettingsJson: JSON.stringify({ sandbox: { enabled: true } }),
       settingSources: "user,project",
-      promptSuggestions: true,
-      includeHookEvents: true,
       debug: true,
       debugFile: "/tmp/claude-debug.log",
       extraArgs: JSON.stringify({ verbose: null }),
@@ -182,9 +175,7 @@ describe("settings store", () => {
       pathToClaudeCodeExecutable: "/usr/local/bin/claude",
       executable: "node",
       executableArgs: "--no-warnings",
-      outputFormat: JSON.stringify({ type: "text" }),
       toolConfig: JSON.stringify({ askUserQuestion: { previewFormat: "html" } }),
-      permissionPromptToolName: "mcp__approval__prompt",
       planModeInstructions: "只产出计划。",
       sdkOptionsJson: JSON.stringify({ allowDangerouslySkipPermissions: true })
     });
@@ -197,10 +188,11 @@ describe("settings store", () => {
       model: "deepseek-v4-pro",
       apiKey: "sk-ignored"
     });
-    expect(settings.cwd).toBe("/Users/matrixy/project");
+    expect(settings.cwd).toBe("/Users/dev/project");
     expect(settings.maxTurns).toBe(7);
     expect(settings.appearance).toMatchObject({
-      theme: "graphite",
+      theme: "forest",
+      colorMode: "dark",
       accentColor: "blue",
       fontSize: "large",
       compactMode: true
@@ -211,7 +203,7 @@ describe("settings store", () => {
       enabled: true
     });
     expect(settings).toMatchObject({
-      additionalDirectories: "/Users/matrixy/shared\n/Users/matrixy/docs",
+      additionalDirectories: "/Users/dev/shared\n/Users/dev/docs",
       tools: "preset:claude_code",
       toolAliases: JSON.stringify({ Bash: "mcp__workspace__bash" }),
       agent: "planner",
@@ -219,17 +211,14 @@ describe("settings store", () => {
       agentProgressSummaries: true,
       continueSession: true,
       forkSession: true,
-      resumeSessionAt: "message-uuid",
       persistSession: false,
-      enableFileCheckpointing: true,
       effort: "high",
       maxThinkingTokens: "4096",
       maxBudgetUsd: "2.5",
       taskBudgetTotal: "12000",
-      skills: "all",
+      skillsMode: "all",
+      skills: "",
       settingSources: "user,project",
-      promptSuggestions: true,
-      includeHookEvents: true,
       debug: true
     });
   });
@@ -256,7 +245,7 @@ describe("settings store", () => {
         id: "mcp-secure",
         name: "Secure MCP",
         command: "npx",
-        env: "ROOT=/Users/matrixy\nAPI_TOKEN=token-secret",
+        env: "ROOT=/Users/dev\nAPI_TOKEN=token-secret",
         enabled: true
       }]
     });
@@ -289,7 +278,7 @@ describe("settings store", () => {
         compactMode: true
       },
       mcpServers: [],
-      cwd: "/Users/matrixy/local",
+      cwd: "/Users/dev/local",
       maxTurns: 5,
       permissionMode: "default",
       allowedTools: "",
@@ -304,13 +293,35 @@ describe("settings store", () => {
       model: "claude-local",
       apiKey: ""
     });
-    expect(settings.cwd).toBe("/Users/matrixy/local");
+    expect(settings.cwd).toBe("/Users/dev/local");
     expect(settings.maxTurns).toBe(5);
     expect(settings.appearance).toMatchObject({
-      theme: "light",
+      theme: "forest",
+      colorMode: "light",
       accentColor: "green",
       fontSize: "small",
       compactMode: true
     });
+  });
+});
+
+describe("new color themes", () => {
+  it.each(["gray", "ocean", "lavender", "sakura", "bean", "cream"] as const)("keeps the saved %s theme", theme => {
+    const saved = { ...defaultSettings, appearance: { ...defaultSettings.appearance, theme } };
+    expect(normalizeRunSettings(saved, defaultSettings).appearance.theme).toBe(theme);
+  });
+});
+
+describe("smallest text size", () => {
+  it("keeps the saved xsmall size", () => {
+    const saved = { ...defaultSettings, appearance: { ...defaultSettings.appearance, fontSize: "xsmall" as const } };
+    expect(normalizeRunSettings(saved, defaultSettings).appearance.fontSize).toBe("xsmall");
+  });
+});
+
+describe("thinner text", () => {
+  it("keeps the saved choice", () => {
+    const saved = { ...defaultSettings, appearance: { ...defaultSettings.appearance, thinText: true } };
+    expect(normalizeRunSettings(saved, defaultSettings).appearance.thinText).toBe(true);
   });
 });

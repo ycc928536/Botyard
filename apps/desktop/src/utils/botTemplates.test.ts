@@ -13,6 +13,16 @@ describe("bot templates", () => {
     }
   });
 
+  it("gives every built-in skill the frontmatter a plugin skill needs to be visible", () => {
+    const skills = botTemplates.flatMap(template => template.skills ?? []);
+    expect(skills.length).toBeGreaterThan(0);
+    for (const skill of skills) {
+      const frontmatter = /^---\nname: (.+)\ndescription: (.+)\n---\n/.exec(skill.body);
+      expect(frontmatter?.[1]).toBe(skill.name);
+      expect(frontmatter?.[2]?.trim()).toBeTruthy();
+    }
+  });
+
   it("creates an unsaved draft without sharing skill objects", () => {
     const template = botTemplates.find(t => t.skills)!;
     const draft = botFromTemplate(template);
@@ -21,4 +31,10 @@ describe("bot templates", () => {
     draft.skills![0]!.body = "changed";
     expect(template.skills![0]!.body).not.toBe("changed");
   });
+});
+
+it("gives every working template its method, output and limits", () => {
+  for (const template of botTemplates.filter(t => !["office", "research", "assistant"].includes(t.id))) {
+    for (const part of ["\n做法：", "\n输出：", "\n边界："]) expect(template.soul, template.id).toContain(part);
+  }
 });

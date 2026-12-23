@@ -31,14 +31,14 @@ describe("team execution", () => {
     const requests = await setup("free");
     const send = (text: string) => {
       fireEvent.change(screen.getByLabelText("任务输入"), { target: { value: text } });
-      fireEvent.click(screen.getByLabelText("Send message"));
+      fireEvent.click(screen.getByLabelText("发送消息"));
     };
     send("@开发工程师 第一段独立内容");
     await waitFor(() => expect(requests).toHaveLength(1));
     fireEvent.change(screen.getByLabelText("任务输入"), { target: { value: "草稿一" } });
     fireEvent.click(screen.getByRole("button", { name: /为协作群聊新开会话/ }));
     expect(screen.getByLabelText("任务输入")).toHaveValue("");
-    expect(screen.getByLabelText("Conversation")).not.toHaveTextContent("第一段独立内容");
+    expect(screen.getByLabelText("对话内容")).not.toHaveTextContent("第一段独立内容");
     expect(document.querySelectorAll(".bot-row-item")).toHaveLength(1);
     send("@开发工程师 第二段内容");
     await waitFor(() => expect(requests).toHaveLength(2));
@@ -46,14 +46,14 @@ describe("team execution", () => {
     expect(requests[1].prompt).not.toContain("第一段独立内容");
     fireEvent.click(document.querySelector(`[data-thread-id="${requests[0].threadId}"]`)!);
     expect(screen.getByLabelText("任务输入")).toHaveValue("草稿一");
-    expect(screen.getByLabelText("Conversation")).toHaveTextContent("第一段独立内容");
+    expect(screen.getByLabelText("对话内容")).toHaveTextContent("第一段独立内容");
   });
 
   it.each(["auto","confirm","reject","free"])("routes %s through the real task queue", async mode => {
     const requests = await setup(mode === "reject" ? "confirm" : mode);
     await screen.findByRole("region", { name: "团队协作" });
     fireEvent.change(screen.getByLabelText("任务输入"), {target:{value: "@开发工程师 检查实现"}});
-    fireEvent.click(screen.getByLabelText("Send message"));
+    fireEvent.click(screen.getByLabelText("发送消息"));
     if (mode === "confirm" || mode === "reject") {
       const action = await screen.findByText(mode === "confirm" ? "确认并执行" : "拒绝计划");
       await waitFor(() => expect(action).toBeEnabled());
@@ -105,8 +105,8 @@ it("interrupts the active group turn and sends the correction without mixing lat
   expect(client.cancel).toHaveBeenCalledWith(calls[0].threadId);
   expect(calls[1].prompt).toContain("检查连接器");
   expect(calls[1].prompt).toContain("先不改代码");
-  await waitFor(() => expect(screen.getByLabelText("Conversation")).toHaveTextContent("新的结果"));
-  expect(screen.getByLabelText("Conversation")).not.toHaveTextContent("过期结果");
+  await waitFor(() => expect(screen.getByLabelText("对话内容")).toHaveTextContent("新的结果"));
+  expect(screen.getByLabelText("对话内容")).not.toHaveTextContent("过期结果");
 });
 
 it("shows the error again when a retry fails the same way", async () => {
@@ -126,6 +126,6 @@ it("shows the error again when a retry fails the same way", async () => {
   for (const text of ["第一次", "继续", "再继续"]) {
     fireEvent.change(input, {target:{value:text}});
     fireEvent.keyDown(input, {key:"Enter"});
-    await waitFor(() => expect(screen.getAllByText(/Not logged in/).length).toBeGreaterThan(["第一次","继续","再继续"].indexOf(text)));
+    await waitFor(() => expect(screen.getAllByText("模型认证失败").length).toBeGreaterThan(["第一次","继续","再继续"].indexOf(text)));
   }
 });

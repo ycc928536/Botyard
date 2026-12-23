@@ -31,6 +31,8 @@ export type ThreadStatus = "active" | "idle" | "done";
 
 export type ThreadItem = {
   summary?: string;
+  /** Older turns of a chat-only conversation, compressed; `until` is the last message it covers. */
+  chatSummary?: { text: string; until: string };
   comparison?: string;
   /** Legacy groups use the original thread id. */
   groupId?: string;
@@ -44,6 +46,8 @@ export type ThreadItem = {
   id: string;
   title: string;
   age: string;
+  /** Last new, send or run end, in epoch milliseconds. */
+  updatedAt?: number;
   status: ThreadStatus;
   cwd?: string;
   branch?: string;
@@ -80,6 +84,30 @@ export type ToolCall = {
   minus?: number;
 };
 
+export type ApprovalDecision = "pending" | "allowed" | "denied" | "expired";
+
+/** A settled (or still-pending) record of one approval request, kept with the message it produced. */
+export type ApprovalRecord = {
+  id: string;
+  toolName: string;
+  summary: string;
+  decision: ApprovalDecision;
+};
+
+export type PendingApprovalDetails = {
+  description?: string;
+  decisionReason?: string;
+  blockedPath?: string;
+};
+
+/** One approval request, current or queued behind the one currently shown. */
+export type PendingApproval = {
+  id: string;
+  toolName: string;
+  message: string;
+  input: unknown;
+} & PendingApprovalDetails;
+
 export type TranscriptItem = {
   author?: string;
   /** Bot that produced this message; resolves its emoji avatar. Absent on older messages. */
@@ -89,8 +117,12 @@ export type TranscriptItem = {
   contextReferences?: string[];
   /** "team-notice" is a long-form coordinator message (the task breakdown); styled as a card, not a status pill. */
   tone?: "normal" | "subtle" | "team-notice" | "tool" | "error" | "user";
+  /** Text produced by a sub-agent, not part of the main reply. */
+  subagent?: true;
   /** Structured tool call; present on tool rows created by newer builds. */
   tool?: ToolCall;
+  /** Present on the message an approval_request produced; tracks its outcome. */
+  approval?: ApprovalRecord;
 };
 
 export type ChangedFile = {
@@ -119,11 +151,18 @@ export type ModelProfile = {
   apiKey: string;
 };
 
+export type AppearanceTheme = "forest" | "mint" | "honey" | "parchment" | "gray" | "ocean" | "lavender" | "sakura" | "bean" | "cream";
+export type AppearanceColorMode = "light" | "dark" | "system";
+export type AppearanceFontFamily = string;
+
 export type AppearanceSettings = {
-  theme: "system" | "light" | "warm" | "rose-light" | "sage" | "dark" | "graphite" | "midnight" | "nord" | "forest" | "plum" | "contrast";
+  theme: AppearanceTheme;
+  colorMode: AppearanceColorMode;
   accentColor: string;
-  fontSize: "small" | "normal" | "large";
+  fontFamily: AppearanceFontFamily;
+  fontSize: "xsmall" | "small" | "normal" | "large";
   compactMode: boolean;
+  thinText?: boolean;
 };
 
 export type McpServerConfig = {
@@ -133,6 +172,8 @@ export type McpServerConfig = {
   env: string;
   enabled: boolean;
 };
+
+export type SkillsMode = "default" | "all" | "list" | "off";
 
 export type RunSettings = {
   activeModelProfileId: string;
@@ -154,9 +195,7 @@ export type RunSettings = {
   agentProgressSummaries: boolean;
   continueSession: boolean;
   forkSession: boolean;
-  resumeSessionAt: string;
   persistSession: boolean;
-  enableFileCheckpointing: boolean;
   sandbox: string;
   thinking: string;
   effort: string;
@@ -164,12 +203,11 @@ export type RunSettings = {
   maxBudgetUsd: string;
   taskBudgetTotal: string;
   plugins: string;
+  skillsMode: SkillsMode;
   skills: string;
   settingsJson: string;
   managedSettingsJson: string;
   settingSources: string;
-  promptSuggestions: boolean;
-  includeHookEvents: boolean;
   debug: boolean;
   debugFile: string;
   extraArgs: string;
@@ -177,9 +215,7 @@ export type RunSettings = {
   pathToClaudeCodeExecutable: string;
   executable: string;
   executableArgs: string;
-  outputFormat: string;
   toolConfig: string;
-  permissionPromptToolName: string;
   planModeInstructions: string;
   sdkOptionsJson: string;
 };
@@ -215,6 +251,11 @@ export type RunState = {
   pendingApprovalId?: string;
   pendingApprovalMessage?: string;
   pendingApprovalToolName?: string;
+  /** Raw tool input for the current approval; shown in full on the card, never persisted. */
+  pendingApprovalInput?: unknown;
+  pendingApprovalDetails?: PendingApprovalDetails;
+  /** Approvals requested while another is still pending, in arrival order. */
+  approvalQueue?: PendingApproval[];
   selectedPatchPath?: string;
   selectedPatch?: GitFilePatch;
   selectedPatchError?: string;

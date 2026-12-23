@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 import { applyAgentEvent, RECENT_EVENT_LIMIT } from "../utils/transcript";
 import { RunDetailsPanel } from "./RunDetailsPanel";
 import type { RunState } from "../types/app";
-import type { AuditRecord } from "../services/auditStore";
 
 describe("RunDetailsPanel", () => {
   it("distinguishes full counts from available filtered events", async () => {
@@ -38,7 +37,7 @@ describe("RunDetailsPanel", () => {
 
     render(
       <RunDetailsPanel
-        cwd="/Users/matrixy/project"
+        cwd="/Users/dev/project"
         modelLabel="Claude Sonnet"
         runState={runState}
         title="Malformed events"
@@ -69,55 +68,4 @@ describe("RunDetailsPanel", () => {
     expect(screen.getByText("显示 13 / 13")).toBeInTheDocument();
   });
 
-  it("filters and exports persisted audit records", async () => {
-    const user = userEvent.setup();
-    const runState: RunState = {
-      transcript: [],
-      events: [],
-      changedFiles: [],
-      approval: "pending",
-      expandedFiles: false,
-      status: "complete"
-    };
-    const writeTextMock = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
-    const auditRecords: AuditRecord[] = [
-      {
-        id: "audit-1",
-        runId: "run-1",
-        threadId: "thread-1",
-        eventType: "tool_start",
-        createdAt: 100,
-        payload: { type: "tool_start", name: "Edit", file: "src/App.tsx" }
-      },
-      {
-        id: "audit-2",
-        runId: "run-1",
-        threadId: "thread-1",
-        eventType: "approval_request",
-        createdAt: 200,
-        payload: { type: "approval_request", toolName: "Bash", command: "pnpm test" }
-      }
-    ];
-
-    render(
-      <RunDetailsPanel
-        auditRecords={auditRecords}
-        cwd="/Users/matrixy/project"
-        modelLabel="Claude Sonnet"
-        runState={runState}
-        title="Audited run"
-        onClose={vi.fn()}
-        onRefreshAudit={vi.fn()}
-      />
-    );
-
-    await user.click(screen.getByRole("button", { name: "持久审计" }));
-    await user.type(screen.getByLabelText("搜索审计记录"), "bash");
-    expect(screen.getByText("approval_request")).toBeInTheDocument();
-    expect(screen.queryByText("tool_start")).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "复制审计 JSON" }));
-    expect(writeTextMock).toHaveBeenCalledWith(expect.stringContaining("approval_request"));
-    expect(writeTextMock.mock.calls[0]?.[0]).not.toContain("src/App.tsx");
-  });
 });

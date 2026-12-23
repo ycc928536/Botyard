@@ -1,9 +1,65 @@
+import { readFileSync } from "node:fs";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TranscriptMessage } from "./TranscriptMessage";
 
+const transcriptCss = readFileSync("src/components/transcript.css", "utf8");
+
 afterEach(() => { vi.unstubAllGlobals(); });
+
+describe("code highlighting", () => {
+  it("highlights a closed, registered-language code block", () => {
+    const { container } = render(<TranscriptMessage index={0} message={{ id: "c1", text: "```ts\nconst a = 1;\n```" }} />);
+    expect(container.querySelector(".hljs-keyword")).toBeInTheDocument();
+  });
+
+  it("shows plain text, unhighlighted, for a code fence that has not closed yet (still streaming)", () => {
+    const { container } = render(<TranscriptMessage index={0} message={{ id: "c2", text: "```ts\nconst a = 1;" }} />);
+    expect(container.querySelector(".hljs-keyword")).toBeNull();
+    expect(container.querySelector(".markdown-code-body")).toHaveTextContent("const a = 1;");
+  });
+
+  it("falls back to plain text for an unregistered language", () => {
+    const { container } = render(<TranscriptMessage index={0} message={{ id: "c3", text: "```cobol\nDISPLAY 'x'.\n```" }} />);
+    expect(container.querySelector(".hljs-keyword")).toBeNull();
+    expect(container.querySelector(".markdown-code-body")).toHaveTextContent("DISPLAY 'x'.");
+  });
+});
+
+describe("context references (attachments)", () => {
+  const path = "/Users/dev/Downloads/build_docker.sh";
+
+  it("shows a file icon and name, keeps the full path only in the title, not as visible text", async () => {
+    const { container } = render(<TranscriptMessage index={0} message={{ id: "u1", tone: "user", text: "看看", contextReferences: [path] }} />);
+    expect(screen.getByText("build_docker.sh")).toBeInTheDocument();
+    expect(screen.queryByText(path)).not.toBeInTheDocument();
+    const ref = container.querySelector(".context-reference");
+    expect(ref).toHaveAttribute("title", path);
+    expect(ref?.querySelector("svg")).toBeInTheDocument();
+  });
+
+  it("shows copy feedback after clicking a context reference", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    render(<TranscriptMessage index={0} message={{ id: "u2", tone: "user", text: "看看", contextReferences: [path] }} />);
+    fireEvent.click(screen.getByText("build_docker.sh"));
+    expect(writeText).toHaveBeenCalledWith(path);
+    expect(await screen.findByText("已复制路径")).toBeInTheDocument();
+  });
+});
+
+it("folds a group-chat bubble into its own bubble color, and a wide message into the page color", () => {
+  const gradientRule = transcriptCss.match(/\.conversation\.group-chat \.foldable\.folded::after\s*\{[^}]*\}/)?.[0] ?? "";
+  expect(gradientRule).toMatch(/var\(--fold-bg,\s*var\(--surface-bg\)\)/);
+  expect(transcriptCss).toMatch(/--fold-bg:\s*var\(--surface-muted\)/);
+});
+
+it("left-aligns the 查看原始信息 toggle even though the error line is a display:grid container", () => {
+  const rule = transcriptCss.match(/\.agent-line\.error \.error-raw-toggle\s*\{[^}]*\}/)?.[0] ?? "";
+  expect(rule).toMatch(/justify-self:\s*start/);
+  expect(rule).toMatch(/text-align:\s*left/);
+});
 
 it("labels bot replies and copies the original Markdown without author metadata", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
@@ -84,4 +140,103 @@ it("falls back to the name initial when the bot has no emoji", () => {
   render(<TranscriptMessage index={1} collapsible
     message={{ id: "m2", text: "回复", tone: "normal", author: "架构师", botId: "gone" }} />);
   expect(screen.getByText("架")).toBeInTheDocument();
+});
+
+it("applies per-column alignment to both header and body cells of a Markdown table", () => {
+  const text = "|A|B|C|\n|:---|:---:|---:|\n|1|2|3|";
+  const { container } = render(<TranscriptMessage index={0} message={{ id: "tbl1", text }} />);
+  const ths = container.querySelectorAll("th");
+  const tds = container.querySelectorAll("td");
+  expect(ths[0]).toHaveAttribute("data-align", "left");
+  expect(ths[1]).toHaveAttribute("data-align", "center");
+  expect(ths[2]).toHaveAttribute("data-align", "right");
+  expect(tds[0]).toHaveAttribute("data-align", "left");
+  expect(tds[1]).toHaveAttribute("data-align", "center");
+  expect(tds[2]).toHaveAttribute("data-align", "right");
+});
+
+describe("markdown images", () => {
+  it("renders a Markdown image as an icon link with no <img> and an accessible name naming the image and its alt text", () => {
+    const { container } = render(<TranscriptMessage index={0} message={{ id: "img1", text: "![截图](https://a.com/x.png)" }} />);
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByRole("link", { name: /图片/ })).toHaveAccessibleName(/截图/);
+    expect(container.textContent).not.toContain("!");
+  });
+
+  it("falls back to the file name when the alt text is empty", () => {
+    render(<TranscriptMessage index={0} message={{ id: "img2", text: "![](https://a.com/screenshot.png)" }} />);
+    expect(screen.getByRole("link")).toHaveAccessibleName(/screenshot\.png/);
+  });
+
+  it("shows only plain text for an unsafe image address", () => {
+    const { container } = render(<TranscriptMessage index={0} message={{ id: "img3", text: "![x](javascript:alert(1))" }} />);
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(container.textContent).toContain("x");
+  });
+});
+
+describe("error messages", () => {
+  it("shows a Chinese title and advice by default, with the raw text collapsed", () => {
+    render(<TranscriptMessage index={0} message={{ id: "e", text: "HTTP 401 · 模型服务拒绝请求", tone: "error" }} />);
+    expect(screen.getByText("模型认证失败")).toBeInTheDocument();
+    expect(screen.queryByText("HTTP 401 · 模型服务拒绝请求")).not.toBeInTheDocument();
+  });
+
+  it("reveals the raw error text with a copy button on demand, keeping the retry button", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const onRetry = vi.fn();
+    const raw = "sidecar unavailable\nmore detail";
+    render(<TranscriptMessage index={0} message={{ id: "e", text: raw, tone: "error" }} onRetry={onRetry} />);
+
+    await user.click(screen.getByRole("button", { name: "查看原始信息" }));
+    expect(screen.getByText(raw, { collapseWhitespace: false })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "复制" }));
+    expect(writeText).toHaveBeenCalledWith(raw);
+    expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+  });
+});
+
+describe("approval records", () => {
+  const record = (decision: "pending" | "allowed" | "denied" | "expired") => ({
+    id: "a1", text: "pnpm test", tone: "subtle" as const,
+    approval: { id: "appr-1", toolName: "Bash", summary: "pnpm test", decision }
+  });
+
+  it("shows a settled approval as a quiet record with its decision", () => {
+    render(<TranscriptMessage index={0} message={record("allowed")} />);
+    expect(screen.getByText("已允许 · Bash · pnpm test")).toBeInTheDocument();
+  });
+
+  it("labels a denied approval", () => {
+    render(<TranscriptMessage index={0} message={record("denied")} />);
+    expect(screen.getByText("已拒绝 · Bash · pnpm test")).toBeInTheDocument();
+  });
+
+  it("labels an unprocessed (expired) approval", () => {
+    render(<TranscriptMessage index={0} message={record("expired")} />);
+    expect(screen.getByText("未处理 · Bash · pnpm test")).toBeInTheDocument();
+  });
+
+  it("labels a still-pending approval", () => {
+    render(<TranscriptMessage index={0} message={record("pending")} />);
+    expect(screen.getByText("等待确认 · Bash · pnpm test")).toBeInTheDocument();
+  });
+
+  it("renders an older subtle message without an approval field unchanged", () => {
+    render(<TranscriptMessage index={0} message={{ id: "old", text: "Bash 需要审批", tone: "subtle" }} />);
+    expect(screen.getByText("Bash 需要审批")).toBeInTheDocument();
+  });
+
+  it("keeps the alert styling only while an approval is still pending", () => {
+    render(<TranscriptMessage index={0} message={record("pending")} />);
+    expect(screen.getByText("等待确认 · Bash · pnpm test").closest(".approval-notice")).toHaveAttribute("data-decision", "pending");
+  });
+
+  it.each(["allowed", "denied", "expired"] as const)("marks a settled %s approval so it no longer gets the alert styling", (decision) => {
+    render(<TranscriptMessage index={0} message={record(decision)} />);
+    const notice = screen.getByText(new RegExp(`· Bash · pnpm test$`)).closest(".approval-notice");
+    expect(notice).toHaveAttribute("data-decision", decision);
+  });
 });

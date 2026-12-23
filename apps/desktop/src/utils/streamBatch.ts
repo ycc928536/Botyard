@@ -7,7 +7,7 @@ type Commit = (reduce: (state: RunState) => RunState) => void;
 
 function attribute(state: RunState, author?: string, botId?: string) {
   const last = state.transcript.at(-1);
-  if (!last || !author || last.author || (last.tone && last.tone !== "normal")) return state;
+  if (!last || !author || last.author || last.subagent || (last.tone && last.tone !== "normal")) return state;
   return { ...state, transcript: [...state.transcript.slice(0, -1),
     { ...last, author, ...(botId ? { botId } : {}) }] };
 }
@@ -27,14 +27,22 @@ export function createStreamBatch(commit: Commit, initialAuthor?: string, initia
     const speaker = author;
     const speakerBotId = botId;
     pending = [];
-    const text = events.map(event => event.text).join("");
+    // Join neighbouring main-reply fragments; every sub-agent block stays separate.
+    const segments: { text: string; subagent: boolean }[] = [];
+    for (const event of events) {
+      const subagent = !!event.parentToolUseId;
+      const last = segments.at(-1);
+      if (last && !subagent && !last.subagent) last.text += event.text;
+      else segments.push({ text: event.text, subagent });
+    }
     commit(state => {
       const previous = state.events.length ? state[liveSummary] ?? summarizeEvents(state.events) : summarizeEvents([]);
-      return attribute(appendTextDelta({
-        ...state,
-        [liveSummary]: { ...previous, stats: { ...previous.stats, total: previous.stats.total + events.length } },
-        events: state.events.concat(events).slice(-RECENT_EVENT_LIMIT)
-      }, text), speaker, speakerBotId);
+      return segments.reduce<RunState>(
+        (next, { text, subagent }) => attribute(appendTextDelta(next, text, subagent), speaker, speakerBotId), {
+          ...state,
+          [liveSummary]: { ...previous, stats: { ...previous.stats, total: previous.stats.total + events.length } },
+          events: state.events.concat(events).slice(-RECENT_EVENT_LIMIT)
+        });
     });
   }
   return {

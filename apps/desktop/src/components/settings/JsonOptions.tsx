@@ -5,10 +5,8 @@ const fields = [
   ["sdkOptionsJson", "Raw SDK Options JSON", "其他 SDK 选项。此处只接受 JSON 对象。"],
   ["settingsJson", "Settings JSON", "传递给当前运行的设置。"],
   ["managedSettingsJson", "Managed Settings JSON", "受管理的设置和限制。"],
-  ["outputFormat", "Output Format JSON", "指定返回内容的格式。"],
   ["toolConfig", "Tool Config JSON", "按工具配置行为。"],
-  ["extraArgs", "Extra Args JSON", "额外的命令行参数。"],
-  ["plugins", "Plugins JSON", "插件配置数组。也可以在插件页面编辑本地路径。"]
+  ["extraArgs", "Extra Args JSON", "额外的命令行参数。"]
 ] as const;
 
 export function JsonOptions({settings, onUpdate, disabled}: {
@@ -25,7 +23,7 @@ export function JsonOptions({settings, onUpdate, disabled}: {
     if (text.trim()) {
       try {
         const parsed = JSON.parse(text);
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) !== (key === "plugins")) throw new Error();
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
       } catch {
         setDrafts(old => ({...old, [key]: text}));
         return;
@@ -57,10 +55,10 @@ export function JsonOptions({settings, onUpdate, disabled}: {
     </select>
     <p className="settings-hint">{help}</p>
     <textarea key={key} className="code-textarea" spellCheck={false} aria-invalid={error} disabled={disabled}
-      aria-label={label} value={value} rows={7} placeholder={key === "plugins" ? "[]" : "{}"}
+      aria-label={label} value={value} rows={7} placeholder="{}"
       onChange={event => update(event.target.value)}/>
     <div className="sdk-editor-footer">
-      {error ? <span role="alert">请输入有效的 JSON{key === "plugins" ? " 数组" : " 对象"}。当前草稿未保存，离开此页会丢弃。</span>
+      {error ? <span role="alert">JSON 无效，未保存。请输入 JSON 对象；离开此页会丢弃草稿。</span>
         : <span className={`settings-json-status ${value.trim() ? "ok" : "muted"}`}>{value.trim() ? "JSON 格式有效" : "使用默认值"}</span>}
       <div className="sdk-editor-actions">
         {value.trim() && (

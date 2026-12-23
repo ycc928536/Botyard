@@ -4,11 +4,11 @@ import { ConversationHistory } from "./ConversationHistory";
 
 const tools = Array.from({ length: 5 }, (_, i) => ({ id: String(i), tone: "tool" as const, text: "Read: file" + i }));
 
-it("lazily expands long completed tool sequences while keeping small groups visible", () => {
+it("keeps all tool sequences collapsed by default until clicked", () => {
   render(<ConversationHistory messages={[...tools, { id: "break", text: "ok" },
     { id: "a", tone: "tool", text: "first" }, { id: "b", tone: "tool", text: "second" }]} running={false} />);
   expect(screen.queryByText("file0")).toBeNull();
-  expect(screen.getByText("first")).toBeVisible();
+  expect(screen.queryByText("first")).toBeNull();
   const toggle = screen.getByRole("button", { name: /5 条工具记录/ });
   fireEvent.click(toggle);
   expect(screen.getByText("file0")).toBeVisible();
@@ -16,11 +16,14 @@ it("lazily expands long completed tool sequences while keeping small groups visi
   expect(screen.queryByText("file0")).toBeNull();
 });
 
-it("follows an active group then collapses when done", () => {
+it("keeps an active tool group collapsed while running until the user expands it", () => {
   const view = render(<ConversationHistory messages={tools} running />);
+  expect(screen.queryByText("file4")).toBeNull();
+  expect(screen.getByText("运行中")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /5 条工具记录/ }));
   expect(screen.getByText("file4")).toBeVisible();
   view.rerender(<ConversationHistory messages={tools} running={false} />);
-  expect(screen.queryByText("file4")).toBeNull();
+  expect(screen.getByText("file4")).toBeVisible();
 });
 
 it("keeps tool groups folded by default in a group chat, even while running", () => {

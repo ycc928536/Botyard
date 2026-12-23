@@ -20,5 +20,5 @@ it("explains the macOS settings path when denied", async () => {
   vi.stubGlobal("__TAURI_INTERNALS__", {});
   vi.stubGlobal("navigator", { platform: "MacIntel" });
   vi.mocked(invoke).mockResolvedValueOnce(false);
-  expect(await requestTaskNotifications()).toContain("系统设置 → 通知 → AgentMatrix");
+  expect(await requestTaskNotifications()).toContain("系统设置 → 通知 → Botyard");
 });

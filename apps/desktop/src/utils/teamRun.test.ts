@@ -395,3 +395,79 @@ it("keeps gathered isolated changes on resume and rechecks acceptance without re
     expect(publish).toHaveBeenCalledTimes(1);
   } finally {spy.mockRestore();}
 });
+
+it("retries a transient error when only a notice the app raised came first",async()=>{
+  let calls=0;
+  const client={async *submit() {
+    calls++;
+    if(calls===1){
+      yield { type: "sdk_message" as const, messageType: "skills_warning", payload: { message: "技能没有加载" } };
+      throw new Error("ECONNRESET");
+    }
+    yield ok("交付");
+  }};
+  await drain(runTeam({...base,team:{...team,mode:"free",retry:true},request:{...request,prompt:"@需求分析工程师 验收"},client,progress:vi.fn()}));
+  expect(calls).toBe(2);
+});
+
+it("gives each writing member its own bundled skills and leaves read-only turns without any", async () => {
+  const members = loadBots().map(bot => ({ ...bot, ...(bot.id === "requirements" ? { bundledSkills: ["debugging"] } : {}) }));
+  const calls: AgentSubmitRequest[] = [];
+  const client = { async *submit(turn: AgentSubmitRequest) {
+    calls.push(turn);
+    yield ok(calls.length === 1 ? JSON.stringify({ tasks: [{ botId: "requirements", task: "验收标准" }] }) : "完成");
+  } };
+  const bundled = vi.fn(async (member: { bundledSkills?: string[] }, _turn: unknown) => ({
+    bundledSkills: member.bundledSkills, inline: member.bundledSkills ?? [],
+  }));
+  await drain(runTeam({ ...base, bots: members, team, request: { ...request, cwd: "/p", bundledSkills: ["frontend-design"] }, client, progress: vi.fn(), bundled }));
+  const member = calls.find(turn => turn.permissionMode !== "plan")!;
+  expect(member.bundledSkills).toEqual(["debugging"]);
+  expect(member.systemPrompt).toContain("方法：系统化排错");
+  for (const turn of calls.filter(turn => turn.permissionMode === "plan")) {
+    expect(turn.bundledSkills).toBeUndefined();
+    expect(turn.systemPrompt).not.toContain("方法：");
+  }
+  expect(bundled).toHaveBeenCalledTimes(1);
+  expect(bundled.mock.calls[0][1]).toEqual({ tools: undefined, cwd: "/p" });
+});
+
+it("sends each group member the rules that match its turn", async () => {
+  const members = loadBots().map(bot => ({ ...bot,
+    ...(bot.id === "requirements" ? { home: "/h/req", firstRunDone: false, memory: "- 2026-12-18 记忆甲" } : {}),
+    ...(bot.id === "planner" ? { memory: "- 2026-12-18 协调员记忆" } : {}),
+  }));
+  const calls: AgentSubmitRequest[] = [];
+  const client = { async *submit(turn: AgentSubmitRequest) {
+    calls.push(turn);
+    yield ok(calls.length === 1 ? JSON.stringify({ tasks: [{ botId: "requirements", task: "验收标准" }] }) : "完成");
+  } };
+  await drain(runTeam({ ...base, bots: members, team, client, progress: vi.fn(),
+    request: { ...request, cwd: "/p", systemPrompt: "先给风险" } }));
+  const soul = members.find(bot => bot.id === "requirements")!.instructions;
+  const work = calls.find(turn => turn.permissionMode !== "plan")!.systemPrompt!;
+  expect(work).toContain("工作底线");
+  expect(work).toContain(soul);
+  expect(work.split("先给风险")).toHaveLength(2);
+  expect(work).toContain("bot_memory");
+  expect(work).not.toContain("soul_append");
+  const lead = calls[0]!.systemPrompt!;
+  expect(lead).toContain("人设（SOUL）\n" + members.find(bot => bot.id === "planner")!.instructions.trim().slice(0, 20));
+  expect(lead).toContain("不能调用工具");
+  expect(lead).not.toContain("先给风险");
+  expect(lead).not.toContain("协调员记忆");
+});
+
+it.each([
+  ["a plan-only member", { policy: { access: "plan" as const } }, "本轮只读", false],
+  ["a chat-only member", { noTools: true }, "仅对话模式", false],
+  ["a Codex member", { policy: { runtime: "codex" as const } }, "工作底线", false],
+])("gives %s its own baseline", async (_name, patch, baseline, memoryTools) => {
+  const members = loadBots().map(bot => ({ ...bot, ...(bot.id === "requirements" ? { home: "/h/req", ...patch } : {}) }));
+  const calls: AgentSubmitRequest[] = [];
+  const client = { async *submit(turn: AgentSubmitRequest) { calls.push(turn); yield ok("完成"); } };
+  await drain(runTeam({ ...base, bots: members, team: { ...team, mode: "free" }, client, progress: vi.fn(),
+    request: { ...request, cwd: "/p", prompt: "@需求分析工程师 验收" } }));
+  expect(calls[0]!.systemPrompt).toContain(baseline);
+  expect(calls[0]!.systemPrompt!.includes("bot_memory")).toBe(memoryTools);
+});

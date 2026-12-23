@@ -9,12 +9,14 @@ type Invoke = typeof invoke;
 export function createCodexClient(deps: { invoke?: Invoke; listen?: Listen } = {}): AgentClient {
   const call = deps.invoke ?? invoke;
   const subscribe = deps.listen ?? listen;
-  const active = new Map<string, { cancelled: boolean; threadId: string }>();
+  const active = new Map<string, { cancelled: boolean; threadId: string; wake?: () => void }>();
 
   async function cancelRun(runId: string) {
     const run = active.get(runId);
     if (!run || run.cancelled) return;
-    if (await call<boolean>("cancel_codex_run", { runId })) run.cancelled = true;
+    run.cancelled = true;
+    run.wake?.();
+    await call<boolean>("cancel_codex_run", { runId });
   }
 
   return {
@@ -39,7 +41,7 @@ export function createCodexClient(deps: { invoke?: Invoke; listen?: Listen } = {
         yield { type: "error", message: "该 Codex 任务正在运行。" };
         return;
       }
-      const run = { cancelled: false, threadId };
+      const run: { cancelled: boolean; threadId: string; wake?: () => void } = { cancelled: false, threadId };
       active.set(runId, run);
 
       // Lines arrive while the command runs; buffer them and hand them to the consumer in order.
@@ -54,7 +56,7 @@ export function createCodexClient(deps: { invoke?: Invoke; listen?: Listen } = {
           for (const mapped of codexEventsFromLine(event.payload)) queue.push(mapped);
           wake?.();
         });
-        const done = call("run_codex_stream", {
+        const start = (resumeSessionId?: string) => call("run_codex_stream", {
           runId,
           cwd,
           prompt: systemPrompt?.trim() ? [systemPrompt, prompt].join("\n\n") : prompt,
@@ -62,16 +64,23 @@ export function createCodexClient(deps: { invoke?: Invoke; listen?: Listen } = {
           ...(effort ? { effort } : {}),
           // Only a writable sandbox lets Codex change files; read-only mirrors plan mode.
           sandbox: permissionMode === "plan" ? "read-only" : "workspace-write",
-          ...(sessionId ? { resumeSessionId: sessionId } : {}),
+          ...(resumeSessionId ? { resumeSessionId } : {}),
           ...(workspaceMode === "isolated" ? { worktree: true } : {}),
           ...(additionalDirectories?.length ? { additionalDirectories } : {})
+        });
+        const done = start(sessionId).catch(error => {
+          // The saved session no longer exists (older builds never wrote it): begin again instead of failing.
+          if (!sessionId || run.cancelled || !String(error).includes("no rollout found")) throw error;
+          queue.push({ type: "text_delta", text: "（之前的 Codex 会话记录已经找不到，这次开了新会话，它看不到更早的对话。需要的背景请再说一下。）\n\n" });
+          wake?.();
+          return start();
         }).then(() => { finished = true; }, error => {
           failure = error instanceof Error ? error.message : String(error);
           finished = true;
         }).finally(() => wake?.());
 
         let terminal=false;
-        while (!finished || queue.length) {
+        while (!run.cancelled && (!finished || queue.length)) {
           if (queue.length) {
             const event = queue.shift()!;
             if (run.cancelled) break;
@@ -79,9 +88,9 @@ export function createCodexClient(deps: { invoke?: Invoke; listen?: Listen } = {
             yield event;
             continue;
           }
-          await new Promise<void>(resolve => { wake = resolve; });
+          await new Promise<void>(resolve => { wake = resolve; run.wake = resolve; });
         }
-        await done;
+        if (!run.cancelled) await done;
         if (!run.cancelled && (failure || !terminal)) {
           yield { type: "error", message: failure || "Codex 连接提前结束，未收到任务完成事件。" };
         }

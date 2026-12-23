@@ -25,7 +25,8 @@ type Props = SettingsProps & BotItemsTabProps & {
   state:RunState;
   progress?:TeamProgress;
   onMemoryChange:()=>void;
-  onTab:(tab:PanelTab)=>boolean;
+  /** false keeps the current tab; a Promise means the user is being asked first. */
+  onTab:(tab:PanelTab)=>boolean|Promise<boolean>;
   onClose:()=>void;
 };
 
@@ -60,7 +61,10 @@ export function SidePanel({bot,tab,state,progress,items,disabled,onReply,onTab,o
               if(!direction) return;
               event.preventDefault();
               const next=tabs[(index+direction+tabs.length)%tabs.length];
-              if(onTab(next)) document.getElementById("side-"+next)?.focus();
+              const focus=(ok:boolean)=>{ if(ok) document.getElementById("side-"+next)?.focus(); };
+              const answer=onTab(next);
+              if(typeof answer==="boolean") focus(answer);
+              else void answer.then(focus);
             }}>
             {labels[key]}{key==="items" && !!count && <b className="bot-badge">{count}</b>}
           </button>)}

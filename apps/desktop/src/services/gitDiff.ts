@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ChangedFile, GitFilePatch } from "../types/app";
-import { normalizeChangedFiles, normalizeGitFilePatch } from "../utils/changedFiles";
+import { normalizeChangedFiles, normalizeGitFilePatch, type ChangeMarks } from "../utils/changedFiles";
 
 export type TaskWorktree = {
   cwd: string;
@@ -22,6 +22,17 @@ export async function loadGitDiffSummary(cwd: string): Promise<ChangedFile[]> {
   } catch (error) {
     console.error("加载 Git 变更概览失败:", error);
     return [];
+  }
+}
+
+/** Undefined when they cannot be read, for example outside a Git repository. */
+export async function loadGitChangeMarks(cwd: string): Promise<ChangeMarks | undefined> {
+  try {
+    const marks = await invoke<unknown>("load_git_change_marks", { cwd });
+    return marks && typeof marks === "object" && !Array.isArray(marks) ? marks as ChangeMarks : undefined;
+  } catch (error) {
+    console.error("读取 Git 变更标记失败:", error);
+    return undefined;
   }
 }
 

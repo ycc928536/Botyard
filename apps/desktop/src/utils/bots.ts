@@ -26,6 +26,8 @@ export type Bot = {
   projectPath?: string;
   /** Skills written to skills/<name>/SKILL.md when the bot is saved. */
   skills?: BotSkill[];
+  /** Ids of the skills shipped with the app that this bot uses. Unknown ids are kept. */
+  bundledSkills?: string[];
 };
 
 const builtins: Bot[] = [
@@ -98,6 +100,9 @@ const invalidMessage = "请填写助手名称和角色指令，并确保助手 I
 // Disk-backed bots, filled by initBots(). In a plain browser the localStorage store is read directly.
 let diskBots: Bot[] = [];
 
+const skillIds = (value: unknown) => Array.isArray(value)
+  ? { bundledSkills: value.filter((id): id is string => typeof id === "string") } : {};
+
 function customBot(value: unknown, ids: Set<string>): Bot | undefined {
   if (!value || typeof value !== "object") return;
   const { id, name, instructions, memory, builtin, emoji, firstRunDone, createdAt, home, skills, sdkModel, noTools, projectPath } = value as Partial<Bot>;
@@ -116,7 +121,8 @@ function customBot(value: unknown, ids: Set<string>): Bot | undefined {
     ...(typeof createdAt === "string" ? { createdAt } : {}),
     ...(typeof home === "string" ? { home } : {}),
     ...(isAbsolutePath(projectPath) ? { projectPath: projectPath.trim() } : {}),
-    ...(Array.isArray(skills) ? { skills } : {})
+    ...(Array.isArray(skills) ? { skills } : {}),
+    ...skillIds((value as Bot).bundledSkills)
   };
 }
 
@@ -124,7 +130,7 @@ function fromRecord(record: BotRecord, ids: Set<string>): Bot | undefined {
   const meta = record.botJson;
   return customBot({
     id: record.id, name: meta.name, instructions: record.soul, memory: record.memory,
-    policy: meta.policy, sdkModel: meta.sdkModel, noTools: meta.noTools, projectPath: meta.projectPath,
+    policy: meta.policy, sdkModel: meta.sdkModel, noTools: meta.noTools, projectPath: meta.projectPath, bundledSkills: meta.bundledSkills,
     emoji: meta.emoji, firstRunDone: meta.firstRunDone === true, createdAt: meta.createdAt, home: record.path
   }, ids);
 }
@@ -143,7 +149,7 @@ let builtinSettings = new Map<string,Partial<Bot>>();
 
 function builtinConfig(value: Record<string,unknown>, memory:string, home?:string): Partial<Bot> {
   return {policy: cleanPolicy(value.policy), sdkModel:typeof value.sdkModel === "string" ? value.sdkModel.trim() : undefined,
-    noTools:value.noTools === true, firstRunDone:true, memory, home};
+    noTools:value.noTools === true, firstRunDone:true, memory, home, ...skillIds(value.bundledSkills)};
 }
 
 export function loadBots(): Bot[] {
@@ -154,7 +160,7 @@ export function loadBots(): Bot[] {
 export async function saveBuiltinPolicy(bot: Bot) {
   const original = builtins.find(b => b.id === bot.id);
   if (!original || !bot.builtin) throw new Error("请选择内置 Bot");
-  const meta = {...metaOf({...original,policy:bot.policy,sdkModel:bot.sdkModel?.trim(),noTools:bot.noTools,firstRunDone:true}),builtin:true};
+  const meta = {...metaOf({...original,policy:bot.policy,sdkModel:bot.sdkModel?.trim(),noTools:bot.noTools,bundledSkills:bot.bundledSkills,firstRunDone:true}),builtin:true};
   const store = activeBotStore();
   const home = await store.save(original.id,meta,original.instructions,null);
   const memory = await store.readFile(original.id,"MEMORY.md") ?? "";
@@ -201,6 +207,7 @@ function metaOf(bot: Bot): Record<string, unknown> {
     ...(bot.policy ? { policy: cleanPolicy(bot.policy) } : {}),
     ...(bot.sdkModel ? {sdkModel:bot.sdkModel} : {}),
     ...(bot.noTools ? {noTools:true} : {}),
+    ...(bot.bundledSkills ? { bundledSkills: bot.bundledSkills } : {}),
     ...(bot.projectPath ? { projectPath: bot.projectPath } : {}),
     ...(bot.emoji ? { emoji: bot.emoji } : {}),
     firstRunDone: bot.firstRunDone ?? false,

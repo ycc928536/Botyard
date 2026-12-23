@@ -117,7 +117,7 @@ describe("agent client helpers", () => {
           type: "stdio",
           command: "npx",
           args: ["-y", "@modelcontextprotocol/server-filesystem"],
-          env: { ROOT: "/Users/matrixy/project" }
+          env: { ROOT: "/Users/dev/project" }
         }
       }
     });
@@ -175,6 +175,17 @@ describe("agent client helpers", () => {
     });
 
     expect(options.spawnOptions.env).toEqual({});
+  });
+
+  it.each([
+    ["passes the tool search path to the sidecar", async (): Promise<string> => "/a:/b", { PATH: "/a:/b" }],
+    ["starts without PATH when it cannot be read", async (): Promise<string> => { throw new Error("no command"); }, {}],
+  ] as const)("%s", async (_name, searchPath, env) => {
+    const harness = sidecarHarness();
+    const client = createTauriSidecarClient(harness.factory, searchPath);
+    void client.submit({ prompt: "p", threadId: "t" })[Symbol.asyncIterator]().next();
+    await vi.waitFor(() => expect(harness.factory).toHaveBeenCalled());
+    expect(harness.factory).toHaveBeenCalledWith("bin/agent-sidecar", [], { env });
   });
 
   it("preserves useful messages from non-Error thrown values", () => {
@@ -256,6 +267,52 @@ describe("agent client helpers", () => {
     await vi.advanceTimersByTimeAsync(2_001);
     await expect(cancelled).resolves.toBeUndefined();
     expect(harness.child.kill).toHaveBeenCalledOnce();
+  });
+
+  it("closes the run stream when interrupt is acknowledged without a terminal event", async () => {
+    vi.spyOn(crypto, "randomUUID")
+      .mockReturnValueOnce(mockedUuid("run-one"))
+      .mockReturnValueOnce(mockedUuid("message-one"))
+      .mockReturnValueOnce(mockedUuid("interrupt-request"));
+    const harness = sidecarHarness();
+    const client = createTauriSidecarClient(harness.factory);
+    const iterator = client.submit({ prompt: "first", threadId: "thread-one" })[Symbol.asyncIterator]();
+    const pending = iterator.next();
+
+    await nextTick();
+    const cancelled = client.cancel!("thread-one");
+    await nextTick();
+    harness.emitStdout({ type: "control_result", runId: "run-one", requestId: "interrupt-request", action: "interrupt" });
+
+    await expect(cancelled).resolves.toBeUndefined();
+    await expect(pending).resolves.toEqual({ value: undefined, done: true });
+    expect(harness.child.kill).not.toHaveBeenCalled();
+  });
+
+  it("closes the run stream without killing the sidecar if interrupt returns control_error", async () => {
+    vi.spyOn(crypto, "randomUUID")
+      .mockReturnValueOnce(mockedUuid("run-one"))
+      .mockReturnValueOnce(mockedUuid("message-one"))
+      .mockReturnValueOnce(mockedUuid("interrupt-request"));
+    const harness = sidecarHarness();
+    const client = createTauriSidecarClient(harness.factory);
+    const iterator = client.submit({ prompt: "first", threadId: "thread-one" })[Symbol.asyncIterator]();
+    const pending = iterator.next();
+
+    await nextTick();
+    const cancelled = client.cancel!("thread-one");
+    await nextTick();
+    harness.emitStdout({
+      type: "control_error",
+      runId: "run-one",
+      requestId: "interrupt-request",
+      action: "interrupt",
+      message: "Unknown active run run-one"
+    });
+
+    await expect(cancelled).resolves.toBeUndefined();
+    await expect(pending).resolves.toEqual({ value: undefined, done: true });
+    expect(harness.child.kill).not.toHaveBeenCalled();
   });
 
   it("resets after child close so a later run starts a new sidecar", async () => {

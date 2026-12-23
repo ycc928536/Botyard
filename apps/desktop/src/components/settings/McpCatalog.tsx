@@ -1,3 +1,5 @@
+import { ExternalLink } from "../ExternalLink";
+import { useEscape } from "./useEscape";
 import { useEffect, useMemo, useState } from "react";
 import { mcpCatalog, mcpCategories, buildMcpTemplate, type McpCatalogEntry } from "../../data/mcpCatalog";
 import type { McpTemplate } from "../../data/mcpCatalog";
@@ -96,12 +98,14 @@ export function McpCatalog({
   onClose: () => void;
   onUseTemplate: (template: McpTemplate) => void;
 }) {
+  useEscape(onClose);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<string | null>(null);
   const [mode, setMode] = useState<"curated" | "registry">("curated");
   const [remote, setRemote] = useState<McpCatalogEntry[] | null>(null);
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (mode !== "registry" || remote !== null) return;
@@ -115,16 +119,18 @@ export function McpCatalog({
       })
       .finally(() => { if (!cancelled) setRemoteLoading(false); });
     return () => { cancelled = true; };
-  }, [mode, remote]);
+  }, [mode, remote, attempt]);
 
-  const baseList = mode === "registry" ? (remote ?? []) : mcpCatalog;
+  const unreachable = mode === "registry" && remoteError !== null;
+  const showCurated = mode === "curated" || unreachable;
+  const baseList = showCurated ? mcpCatalog : (remote ?? []);
 
   const categories = useMemo(() => {
-    if (mode === "registry") {
+    if (!showCurated) {
       return Array.from(new Set(baseList.map((entry) => entry.category))).sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
     }
     return mcpCategories;
-  }, [mode, baseList]);
+  }, [showCurated, baseList]);
 
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -165,14 +171,14 @@ export function McpCatalog({
           <button
             type="button"
             className={mode === "curated" ? "active" : ""}
-            onClick={() => setMode("curated")}
+            onClick={() => { setMode("curated"); setCategory(null); }}
           >
             精选目录
           </button>
           <button
             type="button"
             className={mode === "registry" ? "active" : ""}
-            onClick={() => setMode("registry")}
+            onClick={() => { setMode("registry"); setCategory(null); }}
           >
             官方市场
           </button>
@@ -207,10 +213,10 @@ export function McpCatalog({
           </div>
         </div>
 
-        {mode === "registry" && remoteError ? (
+        {unreachable ? (
           <div className="catalog-fallback-note">
-            官方市场连接失败（{remoteError}），已回退到内置精选目录。
-            <button type="button" onClick={() => { setRemote(null); setMode("curated"); }}>查看精选目录</button>
+            <span>无法连接官方市场，当前显示精选目录</span>
+            <button type="button" onClick={() => { setRemoteError(null); setCategory(null); setAttempt((count) => count + 1); }}>重试</button>
           </div>
         ) : null}
         {mode === "registry" && remoteLoading ? (
@@ -257,14 +263,9 @@ export function McpCatalog({
                       {entry.remote ? "暂不支持" : "添加"}
                     </button>
                     {entry.homepage ? (
-                      <a
-                        className="catalog-link"
-                        href={entry.homepage}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
+                      <ExternalLink className="catalog-link" href={entry.homepage}>
                         详情
-                      </a>
+                      </ExternalLink>
                     ) : null}
                   </div>
                 </article>

@@ -3,6 +3,7 @@ import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "
 import type { Project, ThreadItem } from "../types/app";
 import { GroupAvatar } from "./GroupAvatar";
 import { BotAvatar } from "./BotAvatar";
+import { relativeTime } from "../utils/relativeTime";
 import { FolderIcon, GearIcon, PlusIcon, SearchIcon, ChevronRightIcon, XIcon } from "./Icons";
 
 type SidebarProps = {
@@ -74,6 +75,12 @@ export function Sidebar({
     () => new Set(activeProjectId ? [activeProjectId] : [])
   );
   const dialog = useRef<HTMLDialogElement>(null);
+  // Relative times are computed while rendering, so render again as they age.
+  const [, setClock] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(value => value + 1), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [menu, setMenu] = useState("");
   useEffect(() => {
     if (!menu) return;
@@ -179,12 +186,12 @@ export function Sidebar({
   };
 
   return (
-    <aside className="sidebar" aria-label="Sessions">
+    <aside className="sidebar" aria-label="会话侧栏">
       <div className="app-mark">
         <span aria-hidden="true">
           <img src="/agentmatrix.png" width="28" height="28" alt="" />
         </span>
-        <strong>AgentMatrix</strong>
+        <strong>Botyard</strong>
         {workbench}
       </div>
 
@@ -274,7 +281,7 @@ export function Sidebar({
       </div>}
       <div className="project-list">
         {showBots ? (
-          <section className="bot-section" aria-label="Bots">
+          <section className="bot-section" aria-label="Bot 列表">
             <div className="bot-section-heading"><h3>Bots</h3><div className="bot-section-actions">{botActions}</div></div>
             {botRows.length === 0 && groupRows.length === 0 && (
               <div className="sidebar-empty-state">
@@ -515,7 +522,7 @@ export function Sidebar({
                           </small>
                         )}
                       </span>
-                      <time>{thread.age}</time>
+                      {thread.updatedAt && <time>{updatedLabel(thread)}</time>}
                     </button>
                       {onDeleteSession && <button type="button" className="project-thread-delete" title="删除会话"
                         aria-label={`删除会话 ${thread.title}`} onClick={() => {
@@ -602,10 +609,14 @@ function projectsForSearch(projects: Project[], query: string, botNames?: Record
     const projectMatches = searchText(project.name, project.path ?? "").includes(query);
     const threads = projectMatches
       ? project.threads.filter(inProject)
-      : project.threads.filter(inProject).filter((thread) => searchText(thread.title, thread.age, thread.branch ?? "", thread.cwd ?? "", botNames?.[thread.id] ?? "").includes(query));
+      : project.threads.filter(inProject).filter((thread) => searchText(thread.title, updatedLabel(thread), thread.branch ?? "", thread.cwd ?? "", botNames?.[thread.id] ?? "").includes(query));
 
     return projectMatches || threads.length > 0 ? [{ project, threads }] : [];
   });
+}
+
+function updatedLabel(thread: ThreadItem) {
+  return thread.updatedAt ? relativeTime(new Date(thread.updatedAt).toISOString()) : "";
 }
 
 /** Bot main chats and group chats live in the Bots section, not under their project. */

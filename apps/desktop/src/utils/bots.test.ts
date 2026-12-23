@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 
-import { buildBotPreamble, MEMORY_LABEL } from "./botPreamble";
+import { buildBotPreamble, buildReadOnlyPreamble, MEMORY_LABEL } from "./botPreamble";
 import { botInstructions, deleteBot, initBots, legacyMemoryToMarkdown, loadBots, saveBot, type Bot } from "./bots";
 
 const custom: Bot = { id: "qa", name: "测试员", instructions: "验证回归", memory: "使用 pnpm" };
@@ -174,7 +174,8 @@ it("keeps the bot model and chat-only mode without advertising unavailable tools
   const bot=loadBots().find(item=>item.id===custom.id)!;
   expect(bot).toMatchObject({sdkModel:"my-model",noTools:true});
   const prompt=buildBotPreamble({...bot,home:"/home/test"});
-  expect(prompt).toContain("仅对话模式");
+  // The chat baseline says this now; see systemPrompts.ts.
+  expect(prompt).not.toContain("仅对话模式");
   expect(prompt).not.toContain("bot_memory");
   expect(prompt).not.toContain("/home/test");
 });
@@ -201,4 +202,47 @@ it("retrieves relevant older facts with scope and deduplication within a bounded
   expect(text.match(/Kafka 采集使用 CDC/g)).toHaveLength(1);
   expect(text).not.toContain("测试环境");
   expect(text).not.toContain("普通记录200");
+});
+
+it("leaves finding skills to the Skill tool instead of asking the bot to read them", () => {
+  const text = buildBotPreamble({ id: "b", name: "架构师", instructions: "", memory: "", home: "/h", firstRunDone: true });
+  expect(text).toContain("你的家目录：/h");
+  expect(text).not.toContain("与任务相关时先读取再执行");
+});
+
+describe("bot preamble by capability", () => {
+  const home = "/h/.agentmatrix/bots/qa";
+  const many = Array.from({ length: 205 }, (_, i) => `- 2026-12-18 事实${i}`).join("\n");
+  const bot: Bot = { ...custom, home, memory: many, firstRunDone: false };
+
+  it("leaves out everything about memory tools when they are not there", () => {
+    const text = buildBotPreamble(bot, { memoryTools: false });
+    for (const word of ["bot_memory", "bot_item", "soul_append", "recall", home]) expect(text).not.toContain(word);
+    expect(text).toContain("事实0");
+    expect(text).toContain("还有 5 条较早的记忆未显示。");
+    expect(text).toContain("验证回归");
+  });
+
+  it("can drop only the first-run rules", () => {
+    const text = buildBotPreamble(bot, { firstRun: false });
+    expect(text).not.toContain("soul_append");
+    expect(text).toContain("remember");
+  });
+
+  it("tells a new bot to do a task it was already given", () => {
+    const text = buildBotPreamble(bot);
+    expect(text).toContain("直接完成它");
+    expect(text).toContain("soul_append");
+    expect(text).not.toContain("先不要运行任何命令");
+  });
+
+  it("builds the read-only group turn from the name and soul", () => {
+    const text = buildReadOnlyPreamble(bot);
+    expect(text.match(/你的角色是「(.+?)」/)?.[1]).toBe("测试员");
+    expect(text).toContain("人设（SOUL）\n验证回归");
+    expect(text).toContain("优先于人设里的输出要求");
+    expect(text).not.toContain("事实0");
+    expect(buildReadOnlyPreamble({ ...bot, instructions: "长".repeat(20_000) }).length).toBeLessThanOrEqual(1500);
+    expect(buildReadOnlyPreamble({ ...bot, instructions: "  " })).not.toContain("人设（SOUL）");
+  });
 });

@@ -48,6 +48,32 @@ describe("Codex streaming client", () => {
     expect(invoke.mock.calls[0][1]).toMatchObject({ resumeSessionId: "01a28ee9-888a", sandbox: "read-only" });
   });
 
+  const lost = "Codex 执行失败：Error: thread/resume: thread/resume failed: no rollout found for thread id 01a28ee9-888a (code -32600)";
+
+  it("starts a new session, and says so, when the saved one is gone", async () => {
+    const { invoke, listen, line } = harnessState;
+    invoke.mockRejectedValueOnce(lost).mockImplementationOnce(async () => {
+      line('{"type":"thread.started","thread_id":"new-id"}');
+      line('{"type":"turn.completed","usage":{}}');
+    });
+    const events = await collect(createCodexClient({ invoke: invoke as never, listen: listen as never })
+      .submit({ ...request, sessionId: "01a28ee9-888a" }));
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke.mock.calls[1][1]).not.toHaveProperty("resumeSessionId");
+    expect(events.some(event => event.type === "error")).toBe(false);
+    expect(events).toContainEqual(expect.objectContaining({ type: "session_start", sessionId: "new-id" }));
+    expect(events).toContainEqual(expect.objectContaining({ type: "text_delta", text: expect.stringContaining("看不到更早的对话") }));
+  });
+
+  it("reports other resume failures without retrying", async () => {
+    const { invoke, listen } = harnessState;
+    invoke.mockRejectedValue("Codex 执行失败：401");
+    const events = await collect(createCodexClient({ invoke: invoke as never, listen: listen as never })
+      .submit({ ...request, sessionId: "01a28ee9-888a" }));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(events.at(-1)).toMatchObject({ type: "error", message: "Codex 执行失败：401" });
+  });
+
   it("asks the CLI for its own worktree on an isolated task", async () => {
     const { invoke, listen } = harnessState;
     invoke.mockResolvedValue(undefined);
@@ -105,8 +131,8 @@ describe("Codex streaming client", () => {
     await client.cancel?.();
     expect(invoke).toHaveBeenLastCalledWith("cancel_codex_run", { runId: request.id });
     line('{"type":"item.completed","item":{"id":"i1","item_type":"assistant_message","text":"迟到的回复"}}');
-    finish();
     expect(await events).toEqual([]);
+    finish();
   });
 
   it("forwards an explicit model and reasoning level without credentials", async () => {

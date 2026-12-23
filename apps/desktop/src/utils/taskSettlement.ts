@@ -1,5 +1,6 @@
 import type { RunState, TaskRun, WorkspaceState } from "../types/app";
-import { applyAgentEvent } from "./transcript";
+import { touchThread } from "./threads";
+import { applyAgentEvent, expireApprovals } from "./transcript";
 
 /** How a run ended. `cancelled` is settled too, so no task is left reporting "running". */
 export type RunOutcome =
@@ -34,7 +35,7 @@ export function settleTaskRun(state: WorkspaceState, options: SettleOptions): Wo
   const taskStatus: TaskRun["status"] = status === "idle" || status === "queued" ? "error" : status;
   const error = outcome.type === "error" ? outcome.message : previous.error;
   return {
-    ...state,
+    ...(task?.status === "running" ? touchThread(state, threadId) : state),
     taskRunsById: task?.status === "running" ? {
       ...state.taskRunsById,
       [taskRunId]: {
@@ -48,8 +49,8 @@ export function settleTaskRun(state: WorkspaceState, options: SettleOptions): Wo
     runStateByThread: {
       ...state.runStateByThread,
       [threadId]: outcome.type === "error"
-        ? applyAgentEvent(previous, { type: "error", message: outcome.message })
-        : { ...previous, status }
+        ? expireApprovals(applyAgentEvent(previous, { type: "error", message: outcome.message }))
+        : expireApprovals({ ...previous, status })
     }
   };
 }

@@ -1,3 +1,4 @@
+import { isHostNotice } from "@app/protocol";
 import type { AgentClient, AgentEvent, AgentSubmitRequest } from "./agentClient";
 import type { ModelProfile, RunSettings } from "../types/app";
 import { activeModelProfile } from "../utils/misc";
@@ -61,7 +62,7 @@ export function withBackup(client:AgentClient,settings:RunSettings,profileId:str
     try {
       for await (const event of client.submit({...input,fastFail:true})) {
         if (!started && !cancelled() && (reason=failure(event))) break;
-        if (event.type!=="session_start" && !(event.type==="sdk_message" && event.messageType==="rate_limit_event")) started=true;
+        if (event.type!=="session_start" && !(event.type==="sdk_message" && event.messageType==="rate_limit_event") && !isHostNotice(event)) started=true;
         yield event;
       }
     } catch(error) {

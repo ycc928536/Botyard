@@ -65,3 +65,12 @@ it("bounds reference context while keeping early speakers and final evidence", a
   expect(text).toContain("验收证据：成功");
   expect(excerpt("x",0)).toBe("");
 });
+
+it("does not quote sub-agent text as the main reply", () => {
+  expect(collectHistory([
+    { id: "1", tone: "user", text: "问" },
+    { id: "2", text: "内部过程", author: "子 Agent", subagent: true },
+    { id: "3", text: "答" },
+    { id: "4", tone: "user", text: "再问" }
+  ])).toBe("用户：问\n答");
+});

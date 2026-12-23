@@ -64,3 +64,27 @@ it("returns the state unchanged when the task id is unknown", () => {
   const next = settleTaskRun(before, { ...options({ type: "complete" }), taskRunId: "missing" });
   expect(next.taskRunsById).toBe(before.taskRunsById);
 });
+
+it("expires an unresolved approval when a run is cancelled", () => {
+  const before = workspace("running", "running");
+  before.runStateByThread["thread-1"] = {
+    ...before.runStateByThread["thread-1"],
+    pendingApprovalId: "a1",
+    transcript: [{ id: "m1", text: "pnpm test", tone: "subtle", approval: { id: "a1", toolName: "Bash", summary: "pnpm test", decision: "pending" } }]
+  };
+  const next = settleTaskRun(before, options({ type: "cancelled" }));
+  expect(next.runStateByThread["thread-1"].pendingApprovalId).toBeUndefined();
+  expect(next.runStateByThread["thread-1"].transcript[0].approval?.decision).toBe("expired");
+});
+
+it("expires an unresolved approval when a run ends normally, so the composer never stays locked", () => {
+  const before = workspace("running", "running");
+  before.runStateByThread["thread-1"] = {
+    ...before.runStateByThread["thread-1"],
+    pendingApprovalId: "a1",
+    transcript: [{ id: "m1", text: "pnpm test", tone: "subtle", approval: { id: "a1", toolName: "Bash", summary: "pnpm test", decision: "pending" } }]
+  };
+  const next = settleTaskRun(before, options({ type: "complete" }));
+  expect(next.runStateByThread["thread-1"].pendingApprovalId).toBeUndefined();
+  expect(next.runStateByThread["thread-1"].transcript[0].approval?.decision).toBe("expired");
+});

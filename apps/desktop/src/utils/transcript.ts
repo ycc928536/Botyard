@@ -1,7 +1,8 @@
 import { updateActivity } from "./activity";
 import type { AgentEvent } from "../services/agentClient";
-import { liveSummary, type LiveEventSummary, type EventStats, type RunState, type ToolCall, type TranscriptItem } from "../types/app";
+import { liveSummary, type ApprovalDecision, type LiveEventSummary, type EventStats, type PendingApproval, type RunState, type ToolCall, type TranscriptItem } from "../types/app";
 import { changedFilesFromValue, messageFromJsonValue } from "../services/agentClient";
+import { redactSecrets } from "./redaction";
 
 export function createMessage(text: string, id?: string, tone?: TranscriptItem["tone"]): TranscriptItem {
   return {
@@ -36,9 +37,13 @@ export function appendMessage(state: RunState, text: string, tone: TranscriptIte
   };
 }
 
-export function appendTextDelta(state: RunState, text: string): RunState {
+export function appendTextDelta(state: RunState, text: string, subagent = false): RunState {
+  // Each sub-agent delta is a whole block, so it always gets its own labelled entry.
+  if (subagent) {
+    return { ...state, transcript: [...state.transcript, { ...createMessage(text), author: "子 Agent", subagent: true }] };
+  }
   const lastMessage = state.transcript.at(-1);
-  if (!lastMessage || (lastMessage.tone && lastMessage.tone !== "normal")) {
+  if (!lastMessage || lastMessage.subagent || (lastMessage.tone && lastMessage.tone !== "normal")) {
     return appendMessage(state, text);
   }
 
@@ -94,7 +99,7 @@ function reduceAgentEvent(state: RunState, event: AgentEvent): RunState {
     case "session_start":
       return { ...nextState, sessionId: event.sessionId, status: "running", error: undefined };
     case "text_delta":
-      return appendTextDelta(nextState, event.text);
+      return appendTextDelta(nextState, event.text, !!event.parentToolUseId);
     case "tool_start": {
       const nextWithTool = startToolCall(nextState, event);
       const toolName = event.name ?? "";
@@ -124,17 +129,29 @@ function reduceAgentEvent(state: RunState, event: AgentEvent): RunState {
       if (finished) return finished;
       return text ? appendOrphanToolResult(nextState, event.toolUseId, text, !!event.isError) : nextState;
     }
-    case "approval_request":
+    case "approval_request": {
+      const changedFiles = changedFilesFromValue(event.input).length > 0 ? changedFilesFromValue(event.input) : state.changedFiles;
+      const withMessage = appendApprovalMessage(nextState, event);
+      if (nextState.pendingApprovalId) {
+        return {
+          ...withMessage,
+          changedFiles,
+          approvalQueue: [...(nextState.approvalQueue ?? []), pendingApprovalFromEvent(event)]
+        };
+      }
       return {
-        ...appendMessage(nextState, event.message ?? messageFromJsonValue(event.input, `${event.toolName} 需要审批`), "subtle"),
-        changedFiles: changedFilesFromValue(event.input).length > 0 ? changedFilesFromValue(event.input) : state.changedFiles,
+        ...withMessage,
+        changedFiles,
         approval: "pending",
         approvalActionPending: false,
         approvalActionError: undefined,
         pendingApprovalId: event.approvalId,
         pendingApprovalMessage: event.message ?? messageFromJsonValue(event.input, `${event.toolName} 需要审批`),
-        pendingApprovalToolName: event.toolName
+        pendingApprovalToolName: event.toolName,
+        pendingApprovalInput: event.input,
+        pendingApprovalDetails: pendingApprovalDetailsFrom(event.details)
       };
+    }
     case "result": {
       const resultChangedFiles = changedFilesFromValue(event.usage);
       const resultRecord = event as unknown as Record<string, unknown>;
@@ -144,48 +161,146 @@ function reduceAgentEvent(state: RunState, event: AgentEvent): RunState {
         const fallbackErrorText = subtype || "运行失败";
         const errorText = resultText ?? stringArrayField(resultRecord, "errors")?.join("\n") ?? fallbackErrorText;
         return {
-          ...appendMessage(nextState, formatErrorWithSummary(errorText, summary), "error"),
+          ...expireApprovals(appendMessage(nextState, formatErrorWithSummary(errorText, summary), "error")),
           events: nextState.events,
           changedFiles: resultChangedFiles.length > 0 ? resultChangedFiles : state.changedFiles,
           approval: "pending",
           approvalActionPending: false,
           approvalActionError: undefined,
           status: "error",
-          error: errorText,
-          pendingApprovalId: undefined,
-          pendingApprovalMessage: undefined,
-          pendingApprovalToolName: undefined
+          error: errorText
         };
       }
       return {
-        ...appendResult(nextState, resultText),
+        ...expireApprovals(appendResult(nextState, resultText)),
         ...(event.contextUsage ? {contextUsage:event.contextUsage} : {}),
         changedFiles: resultChangedFiles.length > 0 ? resultChangedFiles : state.changedFiles,
         approval: "pending",
         approvalActionPending: false,
         approvalActionError: undefined,
         status: "complete",
-        error: undefined,
-        pendingApprovalId: undefined,
-        pendingApprovalMessage: undefined,
-        pendingApprovalToolName: undefined
+        error: undefined
       };
     }
     case "error": {
       return {
-        ...appendMessage(nextState, formatErrorWithSummary(event.message, summary), "error"),
+        ...expireApprovals(appendMessage(nextState, formatErrorWithSummary(event.message, summary), "error")),
         approvalActionPending: false,
         approvalActionError: undefined,
         status: "error",
-        error: event.message,
-        pendingApprovalId: undefined,
-        pendingApprovalMessage: undefined,
-        pendingApprovalToolName: undefined
+        error: event.message
       };
     }
     case "sdk_message":
+      if (event.messageType === "skills_warning") {
+        const message = (event.payload as { message?: unknown } | undefined)?.message;
+        return typeof message === "string" ? appendMessage(nextState, message, "subtle") : nextState;
+      }
+      if (event.messageType === "compaction") return appendMessage(nextState, compactionNotice(event.payload), "subtle");
       return updateActivity(nextState,event);
   }
+}
+
+function compactionNotice(payload: unknown): string {
+  const { trigger, preTokens } = (payload ?? {}) as { trigger?: unknown; preTokens?: unknown };
+  const size = typeof preTokens === "number" && preTokens > 0 ? `（压缩前约 ${Math.max(1, Math.round(preTokens / 1000))}k token）` : "";
+  return (trigger === "auto" ? "上下文快满了，较早的内容已自动压缩成摘要" : "较早的内容已压缩成摘要") + size + "，细节可能不完整。";
+}
+
+const APPROVAL_SUMMARY_LIMIT = 200;
+
+function summarizeApprovalInput(toolName: string, input: unknown): string {
+  const label = toolInputLabel(toolName, input) ?? (input === undefined ? toolName : JSON.stringify(input));
+  const redacted = redactSecrets(label);
+  return redacted.length > APPROVAL_SUMMARY_LIMIT ? `${redacted.slice(0, APPROVAL_SUMMARY_LIMIT)}…` : redacted;
+}
+
+function pendingApprovalDetailsFrom(details: unknown): RunState["pendingApprovalDetails"] {
+  if (!details || typeof details !== "object" || Array.isArray(details)) return undefined;
+  const record = details as Record<string, unknown>;
+  const picked = {
+    description: stringField(record, "description"),
+    decisionReason: stringField(record, "decisionReason"),
+    blockedPath: stringField(record, "blockedPath")
+  };
+  return picked.description || picked.decisionReason || picked.blockedPath ? picked : undefined;
+}
+
+function pendingApprovalFromEvent(event: Extract<AgentEvent, { type: "approval_request" }>): PendingApproval {
+  return {
+    id: event.approvalId,
+    toolName: event.toolName,
+    message: event.message ?? messageFromJsonValue(event.input, `${event.toolName} 需要审批`),
+    input: event.input,
+    ...pendingApprovalDetailsFrom(event.details)
+  };
+}
+
+/** Appends the approval's record straight to the transcript, bypassing appendMessage's same-turn de-dup. */
+function appendApprovalMessage(state: RunState, event: Extract<AgentEvent, { type: "approval_request" }>): RunState {
+  const text = redactSecrets(event.message ?? messageFromJsonValue(event.input, `${event.toolName} 需要审批`));
+  const item: TranscriptItem = {
+    ...createMessage(text, undefined, "subtle"),
+    approval: {
+      id: event.approvalId,
+      toolName: event.toolName,
+      summary: summarizeApprovalInput(event.toolName, event.input),
+      decision: "pending"
+    }
+  };
+  return { ...state, transcript: [...state.transcript, item] };
+}
+
+function withApprovalDecision(state: RunState, id: string, decision: ApprovalDecision): RunState {
+  return {
+    ...state,
+    transcript: state.transcript.map(item => item.approval?.id === id && item.approval.decision === "pending"
+      ? { ...item, approval: { ...item.approval, decision } }
+      : item)
+  };
+}
+
+/** Records the user's decision for a pending approval and promotes the next queued one, if any. */
+export function resolveApproval(state: RunState, id: string, decision: "allowed" | "denied"): RunState {
+  const next = withApprovalDecision(state, id, decision);
+  if (next.pendingApprovalId !== id) return next;
+  const [promoted, ...rest] = next.approvalQueue ?? [];
+  if (!promoted) {
+    return {
+      ...next,
+      pendingApprovalId: undefined,
+      pendingApprovalMessage: undefined,
+      pendingApprovalToolName: undefined,
+      pendingApprovalInput: undefined,
+      pendingApprovalDetails: undefined,
+      approvalQueue: []
+    };
+  }
+  return {
+    ...next,
+    pendingApprovalId: promoted.id,
+    pendingApprovalMessage: promoted.message,
+    pendingApprovalToolName: promoted.toolName,
+    pendingApprovalInput: promoted.input,
+    pendingApprovalDetails: pendingApprovalDetailsFrom(promoted),
+    approvalQueue: rest
+  };
+}
+
+/** Marks every still-pending approval record as expired and clears the current and queued approvals. */
+export function expireApprovals(state: RunState): RunState {
+  return {
+    ...state,
+    transcript: state.transcript.map(item => item.approval?.decision === "pending"
+      ? { ...item, approval: { ...item.approval, decision: "expired" } }
+      : item),
+    pendingApprovalId: undefined,
+    pendingApprovalMessage: undefined,
+    pendingApprovalToolName: undefined,
+    pendingApprovalInput: undefined,
+    pendingApprovalDetails: undefined,
+    approvalQueue: undefined
+  };
 }
 
 function appendResult(state: RunState, text?: string): RunState {
@@ -194,7 +309,7 @@ function appendResult(state: RunState, text?: string): RunState {
   for (let index = state.transcript.length - 1; index >= 0; index--) {
     const message = state.transcript[index];
     if (message.tone === "user") break;
-    if (message.tone && message.tone !== "normal") continue;
+    if (message.subagent || (message.tone && message.tone !== "normal")) continue;
     if (message.text.trim() === text.trim()) return state;
     break;
   }
@@ -230,6 +345,8 @@ function toolInputLabel(toolName: string, input: unknown): string | undefined {
   if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
 
   const record = input as Record<string, unknown>;
+  const skill = toolName === "Skill" ? stringField(record, "skill") : undefined;
+  if (skill) return skill;
   const path = stringField(record, "file_path") ?? stringField(record, "path");
   if (path) return path;
 

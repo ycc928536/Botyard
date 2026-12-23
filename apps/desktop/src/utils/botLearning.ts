@@ -48,7 +48,7 @@ export async function* learnOnSuccess(bot: Bot | undefined, prompt:string, proje
   let success = false;
   let failed = false;
   for await (const event of stream) {
-    if (event.type === "text_delta") answer = (answer + event.text).slice(-4000);
+    if (event.type === "text_delta" && !event.parentToolUseId) answer = (answer + event.text).slice(-4000);
     if (event.type === "error") failed = true;
     if (event.type === "result") {
       success = event.subtype === "success";

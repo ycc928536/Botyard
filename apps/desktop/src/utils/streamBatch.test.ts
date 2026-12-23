@@ -28,3 +28,18 @@ it("flushes sparse tokens by timer and places tool events after pending text", (
   batch.push({type:"tool_start",name:"Read",toolUseId:"read-1"});
   expect(state.transcript.map(message => message.text)).toEqual(["前后",expect.stringContaining("Read")]);
 });
+
+it("keeps sub-agent text apart from the main reply", () => {
+  let state: RunState = {events: [], transcript: [], status:"running", approval:"pending", expandedFiles:false, changedFiles:[]};
+  const batch = createStreamBatch(reduce => { state = reduce(state); }, "Claude");
+  batch.push({type:"text_delta",text:"主一"});
+  batch.push({type:"text_delta",text:"子甲",parentToolUseId:"a"});
+  batch.push({type:"text_delta",text:"子乙",parentToolUseId:"b"});
+  batch.push({type:"text_delta",text:"主二"});
+  batch.push({type:"text_delta",text:"续"});
+  batch.push({type:"result",subtype:"success",result:"主二续"});
+  batch.flush();
+  expect(state.transcript.map(row => [row.text, row.author, !!row.subagent])).toEqual([
+    ["主一", "Claude", false], ["子甲", "子 Agent", true], ["子乙", "子 Agent", true], ["主二续", "Claude", false]
+  ]);
+});

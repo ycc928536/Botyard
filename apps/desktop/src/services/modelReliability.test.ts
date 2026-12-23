@@ -68,7 +68,7 @@ it("never switches for local validation, permissions, context, TLS or ordinary t
 });
 it("clears a backup when removed or retargeted, and does not opt copies in",()=>{
   expect(deleteProfile(settings,"deep").modelProfiles[0].failoverId).toBeUndefined();
-  expect(duplicateProfile(settings,"glm").modelProfiles.at(-1)?.failoverId).toBeUndefined();
+  expect(duplicateProfile(settings,"glm","copy").modelProfiles.at(-1)?.failoverId).toBeUndefined();
   expect(editProfile(settings,{...deep,baseUrl:"https://other.test"},"deep").modelProfiles[0].failoverId).toBeUndefined();
 });
 it("tests only a fixed project-free request without falling back, and never echoes provider secrets",async()=>{
@@ -92,4 +92,13 @@ it("reports a successful probe only on the expected short reply and stops a time
     expect((await result).text).toContain("超时");
     expect(cancel).toHaveBeenCalledWith("probe");
   } finally {vi.useRealTimers();}
+});
+it("still switches to the backup after a notice the app raised itself",async()=>{
+  const submit=vi.fn(async function*(r:AgentSubmitRequest){
+    yield {type:"sdk_message",messageType:"skills_warning",payload:{message:"技能没有加载"}} as const;
+    yield r.model===glm.model?rejected:ok;
+  });
+  const client=withBackup({submit},settings,undefined,()=>false,vi.fn());
+  await drain(client.submit(input));
+  expect(submit).toHaveBeenCalledTimes(2);
 });

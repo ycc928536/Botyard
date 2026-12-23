@@ -68,7 +68,23 @@ it("uses the SDK window snapshot instead of treating visible text as a capacity"
   const data=props();
   render(<ContextPanel {...data} run={{...data.run,contextUsage:{totalTokens:165000,maxTokens:200000,model:"Claude"}}}/>);
   expect(screen.getByText("82%")).toBeVisible();
-  expect(screen.getByText((35000).toLocaleString())).toBeVisible();
+  expect(screen.getByText("35K")).toBeVisible();
   expect(screen.getByText("上下文接近上限")).toBeVisible();
-  expect(screen.queryByText("估算 · tokens")).toBeNull();
+  expect(screen.queryByText("对话文本估算")).toBeNull();
+});
+
+it("lists SDK categories with token counts, shares and deferred entries", () => {
+  const data = props();
+  render(<ContextPanel {...data} run={{ ...data.run, contextUsage: {
+    totalTokens: 100000, maxTokens: 400000, model: "Claude",
+    categories: [
+      { name: "Messages", tokens: 60000 }, { name: "MCP tools", tokens: 18000 },
+      { name: "Free space", tokens: 300000 }, { name: "MCP tools (deferred)", tokens: 102600, deferred: true }
+    ]
+  } }} />);
+  expect(screen.getByText("25%")).toBeVisible();
+  expect(screen.getByText("消息")).toBeVisible();
+  expect(screen.getByText("60K")).toBeVisible();
+  expect(screen.getByText("15%")).toBeVisible();
+  expect(screen.getByText("MCP tools (deferred)")).toBeVisible();
 });

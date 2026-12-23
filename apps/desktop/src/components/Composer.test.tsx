@@ -1,4 +1,6 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, cleanup } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { PERMISSION_MODE_OPTIONS } from "../constants";
 import { expect, it, vi } from "vitest";
 import { Composer } from "./Composer";
 
@@ -130,4 +132,47 @@ it("shows direct send hint and button when steerEnabled is active during a run",
   fireEvent.click(screen.getByRole("button", { name: "直接发送" }));
   expect(onSubmit).toHaveBeenCalledTimes(1);
   expect(onSubmit).toHaveBeenCalledWith();
+});
+
+it("fits the input to fractional content without a stray scrollbar", () => {
+  let content = 46.4;
+  const height = vi.spyOn(HTMLTextAreaElement.prototype, "scrollHeight", "get").mockImplementation(() => Math.floor(content) + 0);
+  const inner = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return Math.min(280, Number.parseFloat(this.style.height) || 0);
+  });
+  const outer = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return Math.min(280, Number.parseFloat(this.style.height) || 0) + 2;
+  });
+  setup();
+  const input = screen.getAllByRole("textbox").at(-1)!;
+  expect(input.style.height).toBe("48px");
+  expect(input.style.overflowY).toBe("hidden");
+
+  content = 900;
+  cleanup();
+  setup();
+  expect(screen.getByRole("textbox").style.overflowY).toBe("auto");
+  height.mockRestore(); inner.mockRestore(); outer.mockRestore();
+});
+
+it("explains every permission mode in the menu", async () => {
+  const props = setup();
+  await userEvent.click(screen.getByRole("button", { name: /权限模式/ }));
+  for (const mode of PERMISSION_MODE_OPTIONS) {
+    expect(mode.description).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: new RegExp(mode.label) })).toHaveTextContent(mode.description);
+  }
+});
+
+it("does not promise what auto mode will run", () => {
+  expect(PERMISSION_MODE_OPTIONS.find(mode => mode.value === "auto")?.description).toBe("由模型判断每个操作，可能直接执行，也可能拦下，删除、还原、推送等会先问你");
+});
+
+it("invites pasting an image in a chat-only conversation", () => {
+  const props = { value: "", modelLabel: "m", contextReferences: [], permissionMode: "default" as const, onChange: vi.fn(),
+    onAddContext: vi.fn(), onRemoveContext: vi.fn(), onOpenModelSwitch: vi.fn(), onSubmit: vi.fn(), onPermissionModeChange: vi.fn() };
+  const { rerender } = render(<Composer {...props} chatOnly />);
+  expect(screen.getByRole("textbox")).toHaveAttribute("placeholder", "输入消息，也可以粘贴图片");
+  rerender(<Composer {...props} />);
+  expect(screen.getByRole("textbox")).toHaveAttribute("placeholder", "描述任务、提出问题，或添加文件作为上下文");
 });

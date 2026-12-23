@@ -26,3 +26,12 @@ describe("ToolCallRow", () => {
     expect(screen.getByText("a.ts")).toBeInTheDocument();
   });
 });
+
+it("names the skill being used, in the row and in the collapsed summary", () => {
+  const skill = (target: string) => call({ name: "Skill", target });
+  const { container, rerender } = render(<ToolCallRow call={skill("botyard:debugging")} active />);
+  expect(container).toHaveTextContent("使用 Skill：系统化排错");
+  rerender(<ToolCallRow call={skill("personal:my-notes")} active />);
+  expect(container).toHaveTextContent("使用 Skill：personal:my-notes");
+  expect(summarizeToolCalls([skill("botyard:debugging"), skill("botyard:frontend-design"), call({})])).toBe("使用 Skill：系统化排错、前端界面设计 · 运行 1 条命令");
+});

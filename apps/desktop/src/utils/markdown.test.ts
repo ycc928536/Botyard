@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isValidElement, type ReactElement } from "react";
-import { parseMarkdownBlocks, renderInlineMarkdown } from "./markdown";
+import { parseFileReference, parseMarkdownBlocks, renderInlineMarkdown } from "./markdown";
 
 const inline = (text: string) => renderInlineMarkdown(text).map(n => isValidElement(n) ? { tag: (n as ReactElement).type, props: (n as ReactElement<any>).props } : n);
 
@@ -25,7 +25,7 @@ describe("parseMarkdownBlocks", () => {
     expect(blocks[0]).toEqual({ type: "heading", level: 1, text: "标题" });
     expect(blocks[1]).toEqual({ type: "rule" });
     expect(blocks[2]).toEqual({ type: "quote", blocks: [{ type: "paragraph", text: "引用一引用二" }] });
-    expect(blocks[3]).toEqual({ type: "code", text: "const a = 1;", lang: "ts" });
+    expect(blocks[3]).toEqual({ type: "code", text: "const a = 1;", lang: "ts", closed: true });
   });
 
   it("nests lists by indentation and reads task items", () => {
@@ -40,6 +40,21 @@ describe("parseMarkdownBlocks", () => {
   it("does not treat a horizontal rule or bold line as a list", () => {
     expect(parseMarkdownBlocks("**加粗** 开头")[0].type).toBe("paragraph");
     expect(parseMarkdownBlocks("***")[0].type).toBe("rule");
+  });
+
+  it("marks a code fence that never closes before the text ends as unclosed", () => {
+    const [block] = parseMarkdownBlocks("```ts\nconst a = 1;");
+    expect(block).toEqual({ type: "code", text: "const a = 1;", lang: "ts", closed: false });
+  });
+
+  it("captures per-column alignment from the separator row", () => {
+    const [table] = parseMarkdownBlocks("|A|B|C|D|\n|:---|:---:|---:|---|\n|1|2|3|4|");
+    expect(table).toMatchObject({
+      type: "table",
+      headers: ["A", "B", "C", "D"],
+      rows: [["1", "2", "3", "4"]],
+      align: ["left", "center", "right", undefined]
+    });
   });
 });
 
@@ -70,8 +85,53 @@ describe("renderInlineMarkdown", () => {
   });
 });
 
+describe("markdown images", () => {
+  it("renders an image as an icon link with no literal '!', using the alt text in its accessible name", () => {
+    const [img] = inline("![截图](https://a.com/x.png)") as any[];
+    expect(img.tag).not.toBe("img");
+    expect(img.props.alt).toBe("截图");
+    expect(img.props.src).toBe("https://a.com/x.png");
+  });
+
+  it("falls back to the file name when alt text is empty", () => {
+    const [img] = inline("![](https://a.com/screenshot.png)") as any[];
+    expect(img.props.alt).toBe("");
+    expect(img.props.src).toBe("https://a.com/screenshot.png");
+  });
+
+  it("shows only plain text for an unsafe image address", () => {
+    const nodes = inline("![x](javascript:alert(1))") as any[];
+    expect(nodes.every((node) => typeof node === "string" || node.tag !== "a")).toBe(true);
+    expect(nodes.join("")).toContain("x");
+  });
+});
+
 it("stops a bare URL at the first non-ASCII character", () => {
   const nodes = renderInlineMarkdown("看 https://example.com/docs。删掉了旧入口") as any[];
   expect(nodes[1].props.href).toBe("https://example.com/docs");
   expect(nodes[2]).toBe("。删掉了旧入口");
+});
+
+describe("file reference links", () => {
+  it("parses file paths with line numbers, line ranges, and file:// links", () => {
+    expect(parseFileReference("SourceOnlyMapping.tsx:337")).toEqual({ path: "SourceOnlyMapping.tsx", line: 337 });
+    expect(parseFileReference("KafkaMsgService.java:402-418")).toEqual({ path: "KafkaMsgService.java", line: 402 });
+    expect(parseFileReference("KafkaMsgService.java:226–249")).toEqual({ path: "KafkaMsgService.java", line: 226 });
+    expect(parseFileReference("tableMapping/index.tsx:156:4")).toEqual({ path: "tableMapping/index.tsx", line: 156, column: 4 });
+    expect(parseFileReference("file:///Users/a/App.tsx#L42-L50")).toEqual({ path: "/Users/a/App.tsx", line: 42 });
+    expect(parseFileReference("https://example.com/a.tsx:10")).toBeNull();
+    expect(parseFileReference("14:56")).toBeNull();
+  });
+
+  it("renders bare, inline-code, and markdown file references as clickable links", () => {
+    const onOpenFile = vi.fn();
+    const bare = renderInlineMarkdown("详见 SourceOnlyMapping.tsx:337 和 `KafkaMsgService.java:402-418` 以及 KafkaMsgService.java:226-249", "", onOpenFile) as any[];
+    expect(bare[1].props.fileRef).toEqual({ path: "SourceOnlyMapping.tsx", line: 337 });
+    expect(bare[3].props.fileRef).toEqual({ path: "KafkaMsgService.java", line: 402 });
+    expect(bare[5].props.fileRef).toEqual({ path: "KafkaMsgService.java", line: 226 });
+
+    const mdLink = renderInlineMarkdown("[App.tsx:12](src/App.tsx#L12)", "", onOpenFile) as any[];
+    expect(mdLink[0].props.fileRef).toEqual({ path: "src/App.tsx", line: 12 });
+    expect(mdLink[0].props.onOpenFile).toBe(onOpenFile);
+  });
 });

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { confirmAction } from "../utils/confirm";
 import { ChevronDownIcon, ChevronRightIcon, FileIcon, FolderIcon, SaveIcon, XIcon } from "./Icons";
 
 interface FileNode {
@@ -11,9 +12,10 @@ interface FileNode {
 interface FileEditorPanelProps {
   cwd: string;
   onClose: () => void;
+  onDirtyChange(dirty: boolean): void;
 }
 
-export function FileEditorPanel({ cwd, onClose }: FileEditorPanelProps) {
+export function FileEditorPanel({ cwd, onClose, onDirtyChange }: FileEditorPanelProps) {
   const [tree, setTree] = useState<FileNode[]>([]);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set([""]));
   const [currentFile, setCurrentFile] = useState<string | null>(null);
@@ -23,18 +25,23 @@ export function FileEditorPanel({ cwd, onClose }: FileEditorPanelProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadDir = useCallback(async (dirPath: string) => {
-    try {
-      const entries = await invoke<FileNode[]>("list_directory", { cwd, path: dirPath });
-      return entries;
-    } catch (err) {
-      return [];
-    }
-  }, [cwd]);
+  const [treeError, setTreeError] = useState<string | null>(null);
+  /** Only the latest open request may fill the editor. */
+  const openRequest = useRef(0);
+  /** The open request whose file is in the editor, so a late save cannot touch another file. */
+  const shown = useRef(0);
 
-  useEffect(() => {
-    void loadDir("").then(setTree);
+  const loadDir = useCallback(
+    (dirPath: string) => invoke<FileNode[]>("list_directory", { cwd, path: dirPath }),
+    [cwd]
+  );
+
+  const loadRoot = useCallback(() => {
+    setTreeError(null);
+    loadDir("").then(setTree, (err: unknown) => setTreeError(String(err)));
   }, [loadDir]);
+
+  useEffect(loadRoot, [loadRoot]);
 
   async function toggleDir(dirPath: string) {
     setExpandedDirs((prev) => {
@@ -49,57 +56,74 @@ export function FileEditorPanel({ cwd, onClose }: FileEditorPanelProps) {
   }
 
   async function openFile(filePath: string) {
+    if (filePath === currentFile) return;
+    if (isDirty && !(await confirmAction("文件有未保存的修改，放弃吗？"))) return;
+    const request = ++openRequest.current;
     setLoading(true);
     setError(null);
     try {
       const content = await invoke<string>("read_file", { cwd, path: filePath });
+      if (request !== openRequest.current) return;
+      shown.current = request;
       setCurrentFile(filePath);
       setFileContent(content);
       setOriginalContent(content);
     } catch (err) {
-      setError(String(err));
+      if (request === openRequest.current) setError(String(err));
     } finally {
-      setLoading(false);
+      if (request === openRequest.current) setLoading(false);
     }
   }
 
   async function handleSave() {
-    if (!currentFile) return;
+    if (!currentFile || saving) return;
+    const target = shown.current;
     setSaving(true);
     setError(null);
     try {
       await invoke("write_file", { cwd, path: currentFile, content: fileContent });
-      setOriginalContent(fileContent);
+      if (target === shown.current) setOriginalContent(fileContent);
     } catch (err) {
-      setError(String(err));
+      setError(target === shown.current ? String(err) : `保存 ${currentFile} 失败：${String(err)}`);
     } finally {
       setSaving(false);
     }
   }
 
   const isDirty = fileContent !== originalContent;
+  useEffect(() => onDirtyChange(isDirty), [isDirty, onDirtyChange]);
+  useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
+
+  function handleShortcut(event: KeyboardEvent) {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      if (isDirty) void handleSave();
+    }
+  }
 
   return (
-    <div className="file-editor-panel">
+    <div className="file-editor-panel" onKeyDown={handleShortcut}>
       <div className="file-editor-header">
         <span className="file-editor-title">文件编辑器</span>
-        <button className="file-editor-close" onClick={onClose} title="关闭面板">
+        <button type="button" className="file-editor-close" onClick={onClose} title="关闭文件编辑器" aria-label="关闭文件编辑器">
           <XIcon size={16} />
         </button>
       </div>
 
       <div className="file-editor-body">
-        <div className="file-tree">
-          <FileTree
-            basePath=""
-            nodes={tree}
-            expandedDirs={expandedDirs}
-            currentFile={currentFile}
-            onToggleDir={toggleDir}
-            onOpenFile={openFile}
-            loadDir={loadDir}
-            depth={0}
-          />
+        <div className="file-tree" role="tree" aria-label="项目文件" onKeyDown={moveInTree}>
+          {treeError ? <TreeError message={treeError} onRetry={loadRoot} depth={0} /> : (
+            <FileTree
+              basePath=""
+              nodes={tree}
+              expandedDirs={expandedDirs}
+              currentFile={currentFile}
+              onToggleDir={toggleDir}
+              onOpenFile={openFile}
+              loadDir={loadDir}
+              depth={0}
+            />
+          )}
         </div>
 
         <div className="file-editor-main">
@@ -119,6 +143,7 @@ export function FileEditorPanel({ cwd, onClose }: FileEditorPanelProps) {
               </div>
               <textarea
                 className="file-editor-textarea"
+                aria-label="文件内容"
                 value={fileContent}
                 onChange={(e) => setFileContent(e.target.value)}
                 spellCheck={false}
@@ -137,6 +162,38 @@ export function FileEditorPanel({ cwd, onClose }: FileEditorPanelProps) {
       </div>
     </div>
   );
+}
+
+function TreeError({ message, onRetry, depth }: { message: string; onRetry: () => void; depth: number }) {
+  return (
+    <div className="file-tree-error" role="alert" style={{ paddingLeft: `${8 + depth * 16}px` }}>
+      <span>读取失败：{message}</span>
+      <button type="button" onClick={onRetry}>重试</button>
+    </div>
+  );
+}
+
+/** Arrow keys and Enter, following the usual tree pattern. */
+function moveInTree(event: KeyboardEvent<HTMLDivElement>) {
+  const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="treeitem"]')];
+  const current = items.indexOf(event.target as HTMLElement);
+  const item = items[current];
+  if (!item) return;
+  const level = Number(item.getAttribute("aria-level"));
+  const expanded = item.getAttribute("aria-expanded");
+  let next: HTMLElement | undefined;
+  if (event.key === "ArrowDown") next = items[current + 1];
+  else if (event.key === "ArrowUp") next = items[current - 1];
+  else if (event.key === "Enter") item.click();
+  else if (event.key === "ArrowRight") {
+    if (expanded === "false") item.click();
+    else if (expanded === "true" && Number(items[current + 1]?.getAttribute("aria-level")) > level) next = items[current + 1];
+  } else if (event.key === "ArrowLeft") {
+    if (expanded === "true") item.click();
+    else next = items.slice(0, current).reverse().find((other) => Number(other.getAttribute("aria-level")) < level);
+  } else return;
+  event.preventDefault();
+  next?.focus();
 }
 
 function FileTree({
@@ -166,10 +223,17 @@ function FileTree({
         const isActive = currentFile === nodePath;
 
         return (
-          <div key={nodePath}>
+          <div key={nodePath} role="none">
             <div
+              role="treeitem"
+              aria-label={node.name}
+              aria-level={depth + 1}
+              aria-expanded={node.isDir ? isExpanded : undefined}
+              aria-selected={isActive}
+              tabIndex={isActive || (!currentFile && depth === 0 && node === nodes[0]) ? 0 : -1}
               className={`file-tree-item ${isActive ? "active" : ""}`}
               style={{ paddingLeft: `${8 + depth * 16}px` }}
+              data-dir={node.isDir || undefined}
               onClick={() => node.isDir ? onToggleDir(nodePath) : onOpenFile(nodePath)}
             >
               {node.isDir ? (
@@ -221,11 +285,16 @@ function FileTreeLazy({
   depth: number;
 }) {
   const [children, setChildren] = useState<FileNode[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    void loadDir(dirPath).then(setChildren);
+  const load = useCallback(() => {
+    setError(null);
+    loadDir(dirPath).then(setChildren, (err: unknown) => setError(String(err)));
   }, [loadDir, dirPath]);
 
+  useEffect(load, [load]);
+
+  if (error) return <TreeError message={error} onRetry={load} depth={depth} />;
   if (!children) return <div style={{ paddingLeft: `${8 + depth * 16}px` }}>加载中…</div>;
 
   return (

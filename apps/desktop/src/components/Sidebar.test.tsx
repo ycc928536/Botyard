@@ -8,7 +8,7 @@ const projects: Project[] = [
   {
     id: "codebench",
     name: "Codebench",
-    path: "/Users/matrixy/Documents/Codex/claude_code_desktop",
+    path: "/Users/dev/Documents/Codex/claude_code_desktop",
     threads: [
       { id: "thread-audit", title: "SDK 审计补齐", age: "今天", status: "active" },
       { id: "thread-ui", title: "界面收敛优化", age: "昨天", status: "idle" }
@@ -17,10 +17,10 @@ const projects: Project[] = [
   {
     id: "sidecar",
     name: "Agent Sidecar",
-    path: "/Users/matrixy/Documents/Codex/sidecar-runtime",
+    path: "/Users/dev/Documents/Codex/sidecar-runtime",
     threads: [
       { id: "thread-runtime", title: "运行队列恢复", age: "周一", status: "idle" },
-      { id: "thread-packaging", workspaceMode: "isolated", branch: "feature/assets", title: "打包资源检查", age: "上周", status: "idle" }
+      { id: "thread-packaging", workspaceMode: "isolated", branch: "feature/assets", title: "打包资源检查", age: "上周", updatedAt: Date.now() - 10 * 86_400_000, status: "idle" }
     ]
   }
 ];
@@ -159,7 +159,7 @@ describe("Sidebar", () => {
     const user = userEvent.setup();
     renderSidebar();
 
-    await user.type(screen.getByLabelText("搜索项目或线程"), "上周");
+    await user.type(screen.getByLabelText("搜索项目或线程"), "10 天前");
 
     expect(screen.getByText("Agent Sidecar")).toBeInTheDocument();
     expect(screen.getByText("打包资源检查")).toBeInTheDocument();
@@ -172,7 +172,7 @@ describe("Sidebar", () => {
     const user = userEvent.setup();
     renderSidebar();
 
-    await user.type(screen.getByLabelText("搜索项目或线程"), "上周");
+    await user.type(screen.getByLabelText("搜索项目或线程"), "10 天前");
     await user.click(screen.getByRole("button", { name: "清空侧栏搜索" }));
 
     expect(screen.getByLabelText("搜索项目或线程")).toHaveValue("");
@@ -206,7 +206,7 @@ describe("Sidebar", () => {
 
 it("shows group creation without projects or existing bots", () => {
   renderSidebar({ projects: [], bots: [], chats: [], botActions: <button>新建群聊</button> });
-  expect(within(screen.getByRole("region", { name: "Bots" })).getByText("新建群聊")).toBeVisible();
+  expect(within(screen.getByRole("region", { name: "Bot 列表" })).getByText("新建群聊")).toBeVisible();
 });
 
 it("uses independent chats for bot previews and selectable group rows", async () => {

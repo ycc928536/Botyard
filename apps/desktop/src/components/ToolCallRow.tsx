@@ -1,9 +1,10 @@
 import { isPlanTool, planCaption } from "../utils/activity";
 import { useState } from "react";
 import type { ToolCall } from "../types/app";
+import { skillDisplayName } from "../utils/bundledSkills";
 import "./toolCall.css";
 
-export type ToolKind = "command" | "read" | "edit" | "create" | "search" | "web" | "mcp" | "agent" | "plan" | "other";
+export type ToolKind = "command" | "read" | "edit" | "create" | "search" | "web" | "mcp" | "agent" | "plan" | "skill" | "other";
 
 export function toolKind(name: string): ToolKind {
   if (/^(bash|shell|terminal|exec|command|local_shell)$/i.test(name)) return "command";
@@ -13,6 +14,7 @@ export function toolKind(name: string): ToolKind {
   if (/^(grep|glob|ls|search|find)$/i.test(name)) return "search";
   if (/^(webfetch|websearch|web_search)$/i.test(name)) return "web";
   if (isPlanTool(name)) return "plan";
+  if (name === "Skill") return "skill";
   if (name.startsWith("mcp__")) return "mcp";
   if (/^(task|agent)$/i.test(name)) return "agent";
   return "other";
@@ -28,6 +30,7 @@ const VERB: Record<ToolKind, string> = {
   mcp: "调用",
   agent: "子任务",
   plan: "更新计划",
+  skill: "使用 Skill：",
   other: ""
 };
 
@@ -36,6 +39,9 @@ export function summarizeToolCalls(calls: ToolCall[], extra = 0): string {
   const counts = new Map<ToolKind, number>();
   for (const call of calls) counts.set(toolKind(call.name), (counts.get(toolKind(call.name)) ?? 0) + 1);
   const parts: string[] = [];
+  // Named rather than counted, so a used skill stays visible while the calls are folded away.
+  const skills = [...new Set(calls.filter(call => toolKind(call.name) === "skill").map(call => skillDisplayName(call.target ?? call.name)))];
+  if (skills.length) parts.push(VERB.skill + skills.join("、"));
   const unit: Partial<Record<ToolKind, string>> = {
     command: "条命令", read: "个文件", edit: "个文件", create: "个文件", search: "次", web: "个网页", mcp: "个 MCP 工具", agent: "个", plan: "次"
   };
@@ -65,6 +71,7 @@ function splitPath(path: string): { name: string; dir: string } {
 function Target({ call, kind }: { call: ToolCall; kind: ToolKind }) {
   const target = call.target?.trim();
   if (kind === "plan") return <span className="tool-call-target">{planCaption(call)}</span>;
+  if (kind === "skill") return <span className="tool-call-target"><strong>{skillDisplayName(target ?? call.name)}</strong></span>;
   if (kind === "mcp") {
     const [, server = "", tool = call.name] = call.name.split("__");
     return <span className="tool-call-target"><strong>{server}</strong><span className="tool-call-dim">{tool}</span></span>;
@@ -99,6 +106,7 @@ function KindIcon({ kind }: { kind: ToolKind }) {
     mcp: "M5.5 2.5v3M10.5 2.5v3M3.5 5.5h9v2.5a4.5 4.5 0 0 1-9 0zM8 12.5v2",
     agent: "M8 1.5l1.6 3.9 4 .4-3 2.7.9 4-3.5-2.1-3.5 2.1.9-4-3-2.7 4-.4z",
     plan: "M6 4h8M6 8h8M6 12h8M2 4l.8.8L4.3 3.3M2 8l.8.8 1.5-1.5M2 12l.8.8 1.5-1.5",
+    skill: "M8 1.5l6 3-6 3-6-3zM2 8l6 3 6-3M2 11.5l6 3 6-3",
     other: "M8 5v3.5M8 11h.01M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z"
   };
   return (
