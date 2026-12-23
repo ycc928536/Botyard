@@ -41,6 +41,79 @@ describe("workspace store", () => {
     expect(restored.runStateByThread[thread].transcript.map(item => item.author)).toEqual(["Reviewer", undefined]);
   });
 
+  it("preserves botId and a settled approval record on a transcript message", () => {
+    const thread = defaultWorkspaceState.activeThreadId;
+    const run = defaultWorkspaceState.runStateByThread[thread];
+    const restored = normalizeWorkspaceState({ runStateByThread: { [thread]: {
+      ...run, transcript: [{
+        id: "a", text: "pnpm test", tone: "subtle", botId: "bot-1",
+        approval: { id: "appr-1", toolName: "Bash", summary: "pnpm test", decision: "allowed" }
+      }]
+    } } }, defaultWorkspaceState);
+    expect(restored.runStateByThread[thread].transcript[0]).toMatchObject({
+      botId: "bot-1",
+      approval: { id: "appr-1", toolName: "Bash", summary: "pnpm test", decision: "allowed" }
+    });
+  });
+
+  it("downgrades a persisted pending approval to expired on reload", () => {
+    const thread = defaultWorkspaceState.activeThreadId;
+    const run = defaultWorkspaceState.runStateByThread[thread];
+    const restored = normalizeWorkspaceState({ runStateByThread: { [thread]: {
+      ...run, transcript: [{
+        id: "a", text: "pnpm test", tone: "subtle",
+        approval: { id: "appr-1", toolName: "Bash", summary: "pnpm test", decision: "pending" }
+      }]
+    } } }, defaultWorkspaceState);
+    expect(restored.runStateByThread[thread].transcript[0].approval?.decision).toBe("expired");
+  });
+
+  it("drops an approval record with an invalid decision entirely", () => {
+    const thread = defaultWorkspaceState.activeThreadId;
+    const run = defaultWorkspaceState.runStateByThread[thread];
+    const restored = normalizeWorkspaceState({ runStateByThread: { [thread]: {
+      ...run, transcript: [{
+        id: "a", text: "pnpm test", tone: "subtle",
+        approval: { id: "appr-1", toolName: "Bash", summary: "pnpm test", decision: "bogus" }
+      }]
+    } } } as unknown as Partial<WorkspaceState>, defaultWorkspaceState);
+    expect(restored.runStateByThread[thread].transcript[0].approval).toBeUndefined();
+  });
+
+  it("keeps a valid lastRun summary and drops one with invalid fields", () => {
+    const thread = defaultWorkspaceState.activeThreadId;
+    const run = defaultWorkspaceState.runStateByThread[thread];
+    const valid = normalizeWorkspaceState({ runStateByThread: { [thread]: {
+      ...run, lastRun: { durationMs: 1200, tools: 3, files: 1, failed: false }
+    } } }, defaultWorkspaceState);
+    expect(valid.runStateByThread[thread].lastRun).toEqual({ durationMs: 1200, tools: 3, files: 1, failed: false });
+
+    const invalid = normalizeWorkspaceState({ runStateByThread: { [thread]: {
+      ...run, lastRun: { durationMs: -1, tools: 3, files: 1, failed: false }
+    } } }, defaultWorkspaceState);
+    expect(invalid.runStateByThread[thread].lastRun).toBeUndefined();
+
+    const invalidFailed = normalizeWorkspaceState({ runStateByThread: { [thread]: {
+      ...run, lastRun: { durationMs: 1200, tools: 3, files: 1, failed: "no" }
+    } } } as unknown as Partial<WorkspaceState>, defaultWorkspaceState);
+    expect(invalidFailed.runStateByThread[thread].lastRun).toBeUndefined();
+  });
+
+  it("never restores session-local pending-approval fields from saved state", () => {
+    const thread = defaultWorkspaceState.activeThreadId;
+    const run = defaultWorkspaceState.runStateByThread[thread];
+    const restored = normalizeWorkspaceState({ runStateByThread: { [thread]: {
+      ...run,
+      pendingApprovalInput: { command: "rm -rf /" },
+      pendingApprovalDetails: { description: "danger" },
+      approvalQueue: [{ id: "x", toolName: "Bash", message: "m", input: {} }]
+    } } }, defaultWorkspaceState);
+    const restoredRun = restored.runStateByThread[thread];
+    expect(restoredRun.pendingApprovalInput).toBeUndefined();
+    expect(restoredRun.pendingApprovalDetails).toBeUndefined();
+    expect(restoredRun.approvalQueue).toBeUndefined();
+  });
+
   beforeEach(() => {
     invokeMock.mockReset();
     localStorage.clear();
@@ -53,7 +126,7 @@ describe("workspace store", () => {
         {
           id: "project-1",
           name: "demo-app",
-          path: "/Users/matrixy/demo-app",
+          path: "/Users/dev/demo-app",
           threads: [{ id: "thread-1", title: "实现登录", age: "刚刚", status: "active" }]
         }
       ],
@@ -74,7 +147,7 @@ describe("workspace store", () => {
     expect(state.activeThreadId).toBe("thread-1");
     expect(state.projects[0]).toMatchObject({
       name: "demo-app",
-      path: "/Users/matrixy/demo-app"
+      path: "/Users/dev/demo-app"
     });
     expect(state.runStateByThread["thread-1"].transcript[0]).toMatchObject({
       text: "hello",
@@ -100,6 +173,62 @@ describe("workspace store", () => {
     expect(localStorage.getItem("codebench.workspaceState")).toContain("project-default");
   });
 
+  it("never persists the current approval's raw input, details or queue", async () => {
+    invokeMock.mockResolvedValue(null);
+    const thread = defaultWorkspaceState.activeThreadId;
+    const withPendingApproval: WorkspaceState = {
+      ...defaultWorkspaceState,
+      runStateByThread: {
+        [thread]: {
+          ...defaultWorkspaceState.runStateByThread[thread],
+          pendingApprovalInput: { command: "echo API_TOKEN=abc123" },
+          pendingApprovalDetails: { description: "danger" },
+          approvalQueue: [{ id: "x", toolName: "Bash", message: "m", input: { secret: "abc123" } }]
+        }
+      }
+    };
+
+    await persistWorkspaceState(withPendingApproval);
+
+    const [, { state: persisted }] = invokeMock.mock.calls[0] as [string, { state: WorkspaceState }];
+    const persistedRun = persisted.runStateByThread[thread] as Record<string, unknown>;
+    expect(persistedRun.pendingApprovalInput).toBeUndefined();
+    expect(persistedRun.pendingApprovalDetails).toBeUndefined();
+    expect(persistedRun.approvalQueue).toBeUndefined();
+    expect(JSON.stringify(persisted)).not.toContain("abc123");
+  });
+
+  it("never persists pending-approval message/id/tool-name or approval-action fields, since they are invalid after a restart", async () => {
+    invokeMock.mockResolvedValue(null);
+    const thread = defaultWorkspaceState.activeThreadId;
+    const withPendingApproval: WorkspaceState = {
+      ...defaultWorkspaceState,
+      runStateByThread: {
+        [thread]: {
+          ...defaultWorkspaceState.runStateByThread[thread],
+          pendingApprovalId: "approval-1",
+          pendingApprovalMessage: "echo API_TOKEN=abc123 需要审批",
+          pendingApprovalToolName: "Bash",
+          approvalActionPending: true,
+          approvalActionError: "失败",
+          approvalActionStalled: true
+        }
+      }
+    };
+
+    await persistWorkspaceState(withPendingApproval);
+
+    const [, { state: persisted }] = invokeMock.mock.calls[0] as [string, { state: WorkspaceState }];
+    const persistedRun = persisted.runStateByThread[thread] as Record<string, unknown>;
+    expect(persistedRun.pendingApprovalId).toBeUndefined();
+    expect(persistedRun.pendingApprovalMessage).toBeUndefined();
+    expect(persistedRun.pendingApprovalToolName).toBeUndefined();
+    expect(persistedRun.approvalActionPending).toBeUndefined();
+    expect(persistedRun.approvalActionError).toBeUndefined();
+    expect(persistedRun.approvalActionStalled).toBeUndefined();
+    expect(JSON.stringify(persisted)).not.toContain("abc123");
+  });
+
   it("normalizes invalid state and resets running threads to idle", () => {
     const state = normalizeWorkspaceState({
       activeThreadId: "thread-1",
@@ -107,7 +236,7 @@ describe("workspace store", () => {
         {
           id: "project-1",
           name: "demo-app",
-          path: "/Users/matrixy/demo-app",
+          path: "/Users/dev/demo-app",
           threads: [{ id: "thread-1", title: "新对话", age: "刚刚", status: "active" }]
         }
       ],
@@ -247,4 +376,14 @@ it("blocks execution on desktop if the database could still contain the old queu
     invokeMock.mockRejectedValueOnce(Error("disk full"));
     await expect(persistWorkspaceState(defaultWorkspaceState)).rejects.toThrow("无法保存任务进度");
   } finally {window.__TAURI_INTERNALS__=previous;}
+});
+
+it("keeps thread activity times and sub-agent labels across a restart", () => {
+  const thread = { id: "t", title: "会话", age: "刚刚", status: "idle" as const, updatedAt: 1234 };
+  const defaults = { projects: [{ id: "p", name: "P", threads: [thread] }], activeThreadId: "t", runStateByThread: {}, taskRunsById: {} } as unknown as WorkspaceState;
+  const state = normalizeWorkspaceState({ ...defaults, runStateByThread: {
+    t: { transcript: [{ id: "m", text: "子过程", author: "子 Agent", subagent: true }], events: [], changedFiles: [], status: "idle" }
+  } } as unknown as Partial<WorkspaceState>, defaults);
+  expect(state.projects[0].threads[0].updatedAt).toBe(1234);
+  expect(state.runStateByThread.t.transcript[0].subagent).toBe(true);
 });

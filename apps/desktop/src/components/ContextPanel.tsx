@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Project, RunState, ThreadItem, TranscriptItem } from "../types/app";
+import type { ContextCategory } from "@app/protocol";
+import type { RunState, ThreadItem, TranscriptItem } from "../types/app";
 import "./contextPanel.css";
 
 type Props = {
@@ -62,6 +63,37 @@ function percent(used: number, max: number) {
   return value > 0 && value < 1 ? "<1%" : Math.floor(value) + "%";
 }
 
+const CATEGORY_LABELS: Record<string, string> = {
+  "Messages": "消息", "MCP tools": "MCP 工具", "System tools": "系统工具", "System prompt": "系统提示",
+  "Skills": "技能", "Memory files": "记忆文件", "Custom agents": "自定义代理", "Free space": "剩余空间",
+  "Autocompact buffer": "自动压缩缓冲", "Added since update": "更新后新增"
+};
+const SERIES_COLORS = ["#3b82f6", "#f97316", "#10b981", "#8b5cf6", "#ec4899", "#eab308", "#06b6d4", "#84cc16"];
+
+function fmt(n: number) {
+  if (n >= 10000) return Math.round(n / 1000) + "K";
+  if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, "") + "K";
+  return String(n);
+}
+function share(n: number, total: number) {
+  if (!(total > 0) || n <= 0) return "0%";
+  const v = n * 100 / total;
+  return v < 0.1 ? "<0.1%" : (v < 10 ? v.toFixed(1) : String(Math.round(v))) + "%";
+}
+
+type Row = { name: string; tokens: number; color: string; muted?: boolean; deferred?: boolean };
+
+function buildRows(categories: ContextCategory[]): Row[] {
+  let series = 0;
+  return categories.filter(item => item.tokens > 0).map(item => {
+    const label = CATEGORY_LABELS[item.name] ?? item.name;
+    if (item.deferred) return { name: label, tokens: item.tokens, color: "var(--usage-muted)", deferred: true };
+    if (item.name === "Free space") return { name: label, tokens: item.tokens, color: "var(--usage-free)", muted: true };
+    if (item.name === "Autocompact buffer") return { name: label, tokens: item.tokens, color: "var(--usage-muted)", muted: true };
+    return { name: label, tokens: item.tokens, color: SERIES_COLORS[series++ % SERIES_COLORS.length] };
+  });
+}
+
 export function ContextPanel({ thread, run, busy, onReset }: Props) {
   const [confirm, setConfirm] = useState(false);
   const { counts, total, dialogue } = analyze(run.transcript, thread.contextStart);
@@ -69,46 +101,50 @@ export function ContextPanel({ thread, run, busy, onReset }: Props) {
   const usage = run.contextUsage;
   const size = usage?.totalTokens ?? total + summary;
   const capacity = usage?.maxTokens ?? size;
-  const rows: [string,number][] = usage
-    ? [["已使用",size],["剩余可用",Math.max(0,capacity-size)],["上下文上限",capacity]]
-    : [["我的消息",counts[0]],["助手回复",counts[1]],["工具输出",counts[2]],...(summary ? [["历史摘要",summary] as [string,number]] : [])];
-  const colors = ["var(--accent-color)", usage ? "var(--usage-track)" : "#8b83de", "#d69346", "#5796ca"];
-  const arcs = usage ? rows.slice(0,1) : rows;
-  const label = usage ? percent(size,capacity) : size >= 10000 ? (size/1000).toFixed(1)+"k" : size.toLocaleString();
-  const high = usage && size >= capacity * .8;
+  const high = !!usage && size >= capacity * .8;
+  const rows: Row[] = usage?.categories?.length ? buildRows(usage.categories)
+    : usage ? [
+      { name: "已使用", tokens: size, color: SERIES_COLORS[0] },
+      { name: "剩余空间", tokens: Math.max(0, capacity - size), color: "var(--usage-free)", muted: true }
+    ] : [
+      { name: "我的消息", tokens: counts[0], color: SERIES_COLORS[0] },
+      { name: "助手回复", tokens: counts[1], color: SERIES_COLORS[3] },
+      { name: "工具输出", tokens: counts[2], color: SERIES_COLORS[1] },
+      ...(summary ? [{ name: "历史摘要", tokens: summary, color: SERIES_COLORS[2] }] : [])
+    ].filter(row => row.tokens > 0);
+  const active = rows.filter(row => !row.deferred);
+  const deferred = rows.filter(row => row.deferred);
+  const segments = active.filter(row => !row.muted || row.name === "自动压缩缓冲");
+  const barTotal = usage ? capacity : size;
   function compress() {
     const excerpt = [thread.summary, extract(dialogue)].filter(Boolean).join("\n\n");
     onReset(Array.from(excerpt).slice(-3600).join(""));
   }
   return <section className="context-summary">
-    <div className="usage-dashboard">
-      <div className="usage-ring">
-        <svg viewBox="0 0 120 120" aria-hidden="true">
-          <circle cx="60" cy="60" r="53" stroke="var(--usage-track)" />
-          {capacity > 0 && arcs.map(([name,n],i) => {
-            const share = Math.min(100,n*100/capacity);
-            const offset = arcs.slice(0,i).reduce((sum,row)=>sum+row[1],0)*100/capacity;
-            const gap = share < 100 ? Math.min(.8,share/3) : 0;
-            return n > 0 && <circle key={name} cx="60" cy="60" r="53" pathLength="100"
-              stroke={colors[i]} strokeDasharray={String(share-gap)+" 100"} strokeDashoffset={-offset}/>;
-          })}
-        </svg>
-        <strong>{label}</strong>
-        <small>{usage ? "已使用" : "tokens"}</small>
-      </div>
-      <div className="usage-data">
-        <div className="usage-caption"><strong>{usage ? "窗口用量" : "对话构成"}</strong><span>{usage ? "SDK · tokens" : "估算 · tokens"}</span></div>
-        <dl>{rows.map(([name,n],i)=><div key={name}>
-          <dt><i style={{background:usage && i===2 ? "transparent" : colors[i]}}/>{name}</dt>
-          <dd>{n.toLocaleString()}</dd>
-        </div>)}</dl>
-      </div>
+    <h3 className="ctx-title">上下文</h3>
+    <div className="ctx-headline">
+      <span>{usage ? <><strong>{percent(size, capacity)}</strong> 已使用</> : <><strong>≈{fmt(size)}</strong> tokens</>}</span>
+      <small>{usage ? fmt(size) + " / " + fmt(capacity) : "对话文本估算"}</small>
     </div>
-    <div className="usage-note" role="status">
+    <div className="ctx-bar" role="img" aria-label={usage ? "上下文窗口用量" : "对话构成"}>
+      {barTotal > 0 && segments.map(row => <i key={row.name} title={row.name + " · " + fmt(row.tokens)}
+        style={{ width: Math.max(.4, row.tokens * 100 / barTotal) + "%", background: row.color }} />)}
+    </div>
+    {rows.length > 0 && <ul className="ctx-legend">
+      {active.map(row => <li key={row.name}>
+        <i style={{ background: row.color }} /><span>{row.name}</span>
+        <em>{fmt(row.tokens)}</em><b>{share(row.tokens, barTotal)}</b>
+      </li>)}
+      {deferred.length > 0 && <li className="ctx-gap" aria-hidden="true" />}
+      {deferred.map(row => <li key={row.name} className="ctx-deferred">
+        <i style={{ background: row.color }} /><span>{row.name}</span><em>{fmt(row.tokens)}</em><b>—</b>
+      </li>)}
+    </ul>}
+    <div className={high ? "usage-note ctx-warn" : "usage-note"} role="status">
       <strong>{confirm ? "清空当前上下文？" : !size ? "还没有对话内容" : high ? "上下文接近上限" : usage ? usage.model : "仅统计可见文本"}</strong>
       <p>{confirm ? "下一条消息将从空白上下文开始，聊天记录仍会保留。" :
         busy ? "任务结束后可管理上下文。" :
-        !size ? "发送第一条消息后，用量图会随对话更新。" :
+        !size ? "发送第一条消息后，用量会随对话更新。" :
         high ? "可压缩历史对话，保留开头和近期摘录。原记录不变。" :
         usage ? "以上为上一轮结束时的用量。压缩或清空不会删除聊天记录。" :
         "未计入系统提示和附件内容。压缩后保留开头和近期摘录。"}</p>

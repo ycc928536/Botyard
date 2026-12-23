@@ -60,6 +60,17 @@ export function formatMcpCommand(command: string, argsText: string): string {
   return [quoteCommandPart(command.trim()), ...args].join(" ").trim();
 }
 
+/** What the settings database holds in place of a secret that is not in the keychain. */
+const REDACTED = "[redacted]";
+
+/** Keys whose secret was lost and has to be typed again. */
+export function redactedEnvKeys(envText: string): string[] {
+  return envText.split(/\r?\n/).flatMap((line) => {
+    const separatorIndex = line.indexOf("=");
+    return separatorIndex > 0 && line.slice(separatorIndex + 1).trim() === REDACTED ? [line.slice(0, separatorIndex).trim()] : [];
+  });
+}
+
 export function parseMcpEnv(envText: string): Record<string, string> | undefined {
   const env = Object.fromEntries(
     envText
@@ -70,7 +81,7 @@ export function parseMcpEnv(envText: string): Record<string, string> | undefined
         const separatorIndex = line.indexOf("=");
         if (separatorIndex <= 0) return [];
         const key = line.slice(0, separatorIndex).trim();
-        if (!key) return [];
+        if (!key || line.slice(separatorIndex + 1).trim() === REDACTED) return [];
         return [[key, line.slice(separatorIndex + 1)]];
       })
   );

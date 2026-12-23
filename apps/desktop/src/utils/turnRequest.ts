@@ -20,7 +20,7 @@ export function collectHistory(
   while (cursor > start && transcript[cursor].tone !== "user") cursor--;
   while (--cursor > start && history.length < limit) {
     const row = transcript[cursor];
-    if (row.tone === "tool" || row.tone === "error") continue;
+    if (row.tone === "tool" || row.tone === "error" || row.subagent) continue;
     const speaker = row.tone === "user" ? "用户：" : row.author ? row.author + "：" : "";
     history = (speaker + row.text.slice(-limit) + (history ? "\n" + history : "")).slice(-limit);
   }

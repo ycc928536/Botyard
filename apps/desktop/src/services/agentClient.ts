@@ -1,3 +1,4 @@
+import type { PermissionMode } from "@app/protocol";
 import type {
   ClaudeAgentEvent,
   ClaudeApprovalDecision,
@@ -22,6 +23,8 @@ export type AgentClient = {
   sendPromptToThread?(threadId: string, prompt: string): Promise<string | undefined>;
   control?(runId: string, action: RunControlAction, payload?: JsonValue): Promise<JsonValue | undefined>;
   inspect?(runId: string, request?: ClaudeTurnRequest): Promise<JsonValue | undefined>;
+  /** Applies a permission mode to the thread's live runs; false when it has none. */
+  setPermissionMode?(threadId: string, mode: PermissionMode): Promise<boolean>;
   rewindPreview?(runId: string, userMessageId: string): Promise<JsonValue | undefined>;
   rewindApply?(runId: string, userMessageId: string): Promise<JsonValue | undefined>;
   cancelRun?(runId: string): Promise<void>;
@@ -103,7 +106,16 @@ type SidecarConnection = {
   shutdownTimer?: ReturnType<typeof setTimeout>;
 };
 
-export function createTauriSidecarClient(commandFactory?: SidecarCommandFactory): AgentClient {
+/** An app opened from the Dock only gets the system PATH; the Rust side knows where tools usually are. */
+async function tauriSearchPath(): Promise<string> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<string>("tool_search_path");
+}
+
+export function createTauriSidecarClient(
+  commandFactory?: SidecarCommandFactory,
+  searchPath = commandFactory ? undefined : tauriSearchPath,
+): AgentClient {
   let connection: SidecarConnection | undefined;
   let connecting: Promise<SidecarConnection> | undefined;
   let activeRunId: string | undefined;
@@ -209,7 +221,8 @@ export function createTauriSidecarClient(commandFactory?: SidecarCommandFactory)
     if (connecting) return connecting;
 
     const starting = (async () => {
-      const options = sidecarCommandOptions();
+      const toolPath = searchPath ? await searchPath().catch(() => undefined) : undefined;
+      const options = sidecarCommandOptions(undefined, toolPath);
       const command = commandFactory
         ? commandFactory(options.program, options.args, options.spawnOptions)
         : await createSidecarCommand(options.program, options.args, options.spawnOptions);
@@ -283,25 +296,29 @@ export function createTauriSidecarClient(commandFactory?: SidecarCommandFactory)
   };
 
   const cancelRun = async (runId: string) => {
-    const control = await requestControl(runId, "interrupt");
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    const completed = await Promise.race([
-      control.promise.then(() => true),
-      new Promise<boolean>((resolve) => {
-        timeoutId = setTimeout(() => resolve(false), SIDECAR_INTERRUPT_TIMEOUT_MS);
-      })
-    ]);
-    if (timeoutId !== undefined) clearTimeout(timeoutId);
-    if (completed) return;
+    try {
+      const control = await requestControl(runId, "interrupt");
+      const completed = await Promise.race([
+        control.promise.then(() => true, () => true),
+        new Promise<boolean>((resolve) => {
+          timeoutId = setTimeout(() => resolve(false), SIDECAR_INTERRUPT_TIMEOUT_MS);
+        })
+      ]);
+      if (completed) return;
 
-    const pending = pendingControls.get(control.requestId);
-    if (pending) {
-      pendingControls.delete(control.requestId);
-      pending.deferred.reject(new Error("Sidecar interrupt timed out"));
-    }
-    const currentConnection = connection;
-    if (currentConnection?.child && !currentConnection.closed) {
-      await currentConnection.child.kill();
+      const pending = pendingControls.get(control.requestId);
+      if (pending) {
+        pendingControls.delete(control.requestId);
+        pending.deferred.reject(new Error("Sidecar interrupt timed out"));
+      }
+      const currentConnection = connection;
+      if (currentConnection?.child && !currentConnection.closed) {
+        await currentConnection.child.kill();
+      }
+    } finally {
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
+      completeRun(runId);
     }
   };
 
@@ -337,6 +354,11 @@ export function createTauriSidecarClient(commandFactory?: SidecarCommandFactory)
     },
     async inspect(runId, request) {
       return (await requestControl(runId, "inspect", request ? { request } : undefined)).promise;
+    },
+    async setPermissionMode(threadId, mode) {
+      const runIds = [...streams].filter(([, stream]) => stream.threadId === threadId).map(([id]) => id);
+      await Promise.all(runIds.map(async id => (await requestControl(id, "set_permission_mode", { mode })).promise));
+      return runIds.length > 0;
     },
     async rewindPreview(runId, userMessageId) {
       return (await requestControl(runId, "rewind_preview", { userMessageId })).promise;
@@ -389,7 +411,7 @@ async function createSidecarCommand(
   return Command.sidecar(program, args, spawnOptions);
 }
 
-export function sidecarCommandOptions(_request?: AgentSubmitRequest): {
+export function sidecarCommandOptions(_request?: AgentSubmitRequest, toolPath?: string): {
   program: string;
   args: string[];
   spawnOptions: { cwd?: string; env: Record<string, string> };
@@ -398,7 +420,7 @@ export function sidecarCommandOptions(_request?: AgentSubmitRequest): {
     program: SIDECAR_PROGRAM,
     args: [],
     spawnOptions: {
-      env: {}
+      env: toolPath ? { PATH: toolPath } : {}
     }
   };
 }

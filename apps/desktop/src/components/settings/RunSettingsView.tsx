@@ -3,8 +3,8 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { RunSettings } from "../../types/app";
 import { PERMISSION_MODE_OPTIONS } from "../../constants";
 import { JsonOptions } from "./JsonOptions";
-import { skillsMode, localPluginPaths, pluginsMode, formatLocalPlugins } from "./shared";
-import { SkillsCatalog } from "./SkillsCatalog";
+import { JsonField } from "./JsonField";
+import { localPluginPaths, pluginsMode, formatLocalPlugins } from "./shared";
 import "./runSettings.css";
 
 const COMMON_TOOLS = ["Read", "Edit", "Write", "Bash", "Glob", "Grep", "WebSearch", "WebFetch"] as const;
@@ -37,108 +37,6 @@ function toggleCsvItem(value: string, item: string): string {
   return next.join(", ");
 }
 
-function validateJson(value: string, expectArray = false): "empty" | "ok" | "error" {
-  const trimmed = value.trim();
-  if (!trimmed) return "empty";
-  try {
-    const parsed = JSON.parse(trimmed);
-    if (!parsed || typeof parsed !== "object") return "error";
-    if (Array.isArray(parsed) !== expectArray) return "error";
-    return "ok";
-  } catch {
-    return "error";
-  }
-}
-
-function formatJson(value: string): string | null {
-  try {
-    return JSON.stringify(JSON.parse(value), null, 2);
-  } catch {
-    return null;
-  }
-}
-
-function JsonField({
-  label,
-  ariaLabel,
-  value,
-  placeholder,
-  rows = 3,
-  disabled,
-  expectArray = false,
-  templates,
-  onChange
-}: {
-  label: string;
-  ariaLabel: string;
-  value: string;
-  placeholder: string;
-  rows?: number;
-  disabled: boolean;
-  expectArray?: boolean;
-  templates?: { label: string; value: string }[];
-  onChange: (next: string) => void;
-}) {
-  const status = validateJson(value, expectArray);
-  return (
-    <div className="settings-field wide">
-      <div className="settings-field-bar">
-        <span>{label}</span>
-        <div className="settings-field-tools">
-          {status !== "empty" && (
-            <span className={`settings-json-status ${status === "ok" ? "ok" : "err"}`}>
-              {status === "ok" ? "JSON 有效" : "格式有误"}
-            </span>
-          )}
-          <button
-            type="button"
-            className="settings-inline-link"
-            disabled={disabled || status !== "ok"}
-            onClick={() => {
-              const formatted = formatJson(value);
-              if (formatted !== null) onChange(formatted);
-            }}
-          >
-            格式化
-          </button>
-          {value.trim() && (
-            <button type="button" className="settings-inline-link" disabled={disabled} onClick={() => onChange("")}>
-              清空
-            </button>
-          )}
-        </div>
-      </div>
-      <textarea
-        className="code-textarea"
-        aria-label={ariaLabel}
-        aria-invalid={status === "error"}
-        spellCheck={false}
-        disabled={disabled}
-        rows={rows}
-        placeholder={placeholder}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-      />
-      {templates && templates.length > 0 && (
-        <div className="settings-chip-bar">
-          <span className="settings-chip-bar-label">快捷模板</span>
-          {templates.map((tpl) => (
-            <button
-              key={tpl.label}
-              type="button"
-              className="settings-chip"
-              disabled={disabled}
-              onClick={() => onChange(tpl.value)}
-            >
-              {tpl.label}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 export function RunSettingsView({
   disabled,
   settings,
@@ -150,38 +48,19 @@ export function RunSettingsView({
   settings: RunSettings;
   onUpdate: (key: keyof RunSettings, value: string | boolean | number) => void;
 }) {
-  const [skillEditorMode, setSkillEditorMode] = useState<"all" | "list" | "off">(() => skillsMode(settings.skills));
   const [pluginEditorMode, setPluginEditorMode] = useState<"paths" | "json">(() => pluginsMode(settings.plugins));
   const [pluginPathsDraft, setPluginPathsDraft] = useState(() => (localPluginPaths(settings.plugins) ?? []).join("\n"));
   const [toolChipTarget, setToolChipTarget] = useState<"allowedTools" | "disallowedTools">("allowedTools");
-
-  useEffect(() => {
-    const nextMode = skillsMode(settings.skills);
-    setSkillEditorMode((current) => (nextMode === "off" && current === "list" ? current : nextMode));
-  }, [settings.skills]);
 
   useEffect(() => {
     setPluginEditorMode(pluginsMode(settings.plugins));
     setPluginPathsDraft((localPluginPaths(settings.plugins) ?? []).join("\n"));
   }, [settings.plugins]);
 
-  const skillItems = settings.skills.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const parsedPluginPaths = localPluginPaths(settings.plugins);
   const pluginCount = parsedPluginPaths?.length ?? 0;
-  const [showSkillCatalog, setShowSkillCatalog] = useState(false);
 
-  function addSkill(id: string) {
-    const current = settings.skills.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    if (current.includes(id)) return;
-    const next = [...current.filter((item) => item !== "all"), id].join("\n");
-    onUpdate("skills", next);
-  }
-
-  function removeSkill(id: string) {
-    const next = skillItems.filter((item) => item !== id).join("\n");
-    onUpdate("skills", next);
-  }
-
+  const [maxTurnsDraft, setMaxTurnsDraft] = useState<string | null>(null);
   const activeToolList = parseCsvList(settings[toolChipTarget]);
 
   return (
@@ -231,6 +110,7 @@ export function RunSettingsView({
                     <option key={mode.value} value={mode.value}>{mode.label}</option>
                   ))}
                 </select>
+                <small>{PERMISSION_MODE_OPTIONS.find(mode => mode.value === settings.permissionMode)?.description}</small>
               </label>
               <label className="settings-field">
                 <span>最大轮次</span>
@@ -238,9 +118,14 @@ export function RunSettingsView({
                   aria-label="最大轮次"
                   disabled={disabled}
                   inputMode="numeric"
-                  placeholder="1000"
-                  value={settings.maxTurns ?? ""}
-                  onChange={(e) => onUpdate("maxTurns", e.target.value === "" ? 0 : Number(e.target.value))}
+                  placeholder="默认 1000"
+                  value={maxTurnsDraft ?? (settings.maxTurns > 0 ? String(settings.maxTurns) : "")}
+                  onChange={(e) => {
+                    const text = e.target.value;
+                    setMaxTurnsDraft(text);
+                    if (text === "" || /^[1-9]\d*$/.test(text)) onUpdate("maxTurns", Number(text));
+                  }}
+                  onBlur={() => setMaxTurnsDraft(null)}
                 />
               </label>
             </div>
@@ -253,7 +138,7 @@ export function RunSettingsView({
                   type="button"
                   className={`settings-chip ${settings.maxTurns === turns ? "active" : ""}`}
                   disabled={disabled}
-                  onClick={() => onUpdate("maxTurns", turns)}
+                  onClick={() => { setMaxTurnsDraft(null); onUpdate("maxTurns", turns); }}
                 >
                   {turns} 轮
                 </button>
@@ -297,11 +182,11 @@ export function RunSettingsView({
             <div className="settings-card-head">
               <div>
                 <h3>工具权限与内置集</h3>
-                <p>快速勾选允许或禁用的内置工具，也可手动填写 MCP 工具名</p>
+                <p>快速勾选免审批或禁用的内置工具，也可手动填写 MCP 工具名</p>
               </div>
               <div className="settings-segmented" role="group" aria-label="快捷工具写入目标">
                 <button type="button" className={toolChipTarget === "allowedTools" ? "active" : ""} onClick={() => setToolChipTarget("allowedTools")}>
-                  添加到允许
+                  添加到免审批
                 </button>
                 <button type="button" className={toolChipTarget === "disallowedTools" ? "active" : ""} onClick={() => setToolChipTarget("disallowedTools")}>
                   添加到禁用
@@ -330,7 +215,10 @@ export function RunSettingsView({
                 type="button"
                 className="settings-inline-link"
                 disabled={disabled}
-                onClick={() => onUpdate("allowedTools", "Read, Glob, Grep")}
+                onClick={() => {
+                  onUpdate("allowedTools", "Read, Glob, Grep");
+                  onUpdate("disallowedTools", [...new Set([...parseCsvList(settings.disallowedTools), "Edit", "Write", "NotebookEdit", "Bash"])].join(", "));
+                }}
               >
                 只读预设
               </button>
@@ -338,8 +226,9 @@ export function RunSettingsView({
 
             <div className="settings-row-2col">
               <label className="settings-field">
-                <span>允许工具</span>
-                <input aria-label="允许工具" disabled={disabled} placeholder="留空=全部允许" value={settings.allowedTools} onChange={(e) => onUpdate("allowedTools", e.target.value)} />
+                <span>免审批工具</span>
+                <input aria-label="免审批工具" disabled={disabled} placeholder="逗号分隔" value={settings.allowedTools} onChange={(e) => onUpdate("allowedTools", e.target.value)} />
+                <small>这些工具无需确认即可执行；不会限制其他工具</small>
               </label>
               <label className="settings-field">
                 <span>禁用工具</span>
@@ -416,7 +305,8 @@ export function RunSettingsView({
               placeholder='{"Bash":"mcp__x__bash"}'
               rows={2}
               disabled={disabled}
-              onChange={(val) => onUpdate("toolAliases", val)}
+              kind="object"
+              onCommit={(val) => onUpdate("toolAliases", val)}
             />
             <JsonField
               label="自定义 Agents (JSON)"
@@ -425,7 +315,8 @@ export function RunSettingsView({
               placeholder='{"planner":{"description":"架构规划","prompt":"先读代码再给方案"}}'
               rows={3}
               disabled={disabled}
-              onChange={(val) => onUpdate("agents", val)}
+              kind="object"
+              onCommit={(val) => onUpdate("agents", val)}
             />
           </section>
         </>
@@ -438,7 +329,7 @@ export function RunSettingsView({
             <div className="settings-card-head">
               <div>
                 <h3>会话持久化与恢复策略</h3>
-                <p>控制 SDK 会话续接、分支恢复与文件变更回退点</p>
+                <p>控制 SDK 会话续接与分支恢复</p>
               </div>
             </div>
             <div className="settings-switch-grid">
@@ -463,31 +354,15 @@ export function RunSettingsView({
                   <small>将会话状态写入本机磁盘，便于跨重启恢复</small>
                 </span>
               </label>
-              <label className="toggle-row">
-                <input type="checkbox" aria-label="启用文件 Checkpoint" checked={settings.enableFileCheckpointing} disabled={disabled} onChange={(e) => onUpdate("enableFileCheckpointing", e.target.checked)} />
-                <span>
-                  <strong>启用文件 Checkpoint</strong>
-                  <small>在工具修改文件前记录快照，支持按轮次一键回退</small>
-                </span>
-              </label>
             </div>
           </section>
 
           <section className="settings-card">
             <div className="settings-card-head">
               <div>
-                <h3>定点恢复与沙箱隔离</h3>
-                <p>指定回溯的消息 ID 或配置命令执行沙箱策略</p>
+                <h3>沙箱隔离</h3>
+                <p>配置命令执行沙箱策略</p>
               </div>
-            </div>
-            <div className="settings-field wide">
-              <div className="settings-field-bar">
-                <span>恢复到消息 ID</span>
-                {settings.resumeSessionAt.trim() && (
-                  <button type="button" className="settings-inline-link" disabled={disabled} onClick={() => onUpdate("resumeSessionAt", "")}>清空</button>
-                )}
-              </div>
-              <input aria-label="恢复到消息 ID" disabled={disabled} placeholder="msg_..." value={settings.resumeSessionAt} onChange={(e) => onUpdate("resumeSessionAt", e.target.value)} />
             </div>
             <JsonField
               label="Sandbox 配置 (JSON)"
@@ -500,7 +375,8 @@ export function RunSettingsView({
                 { label: "启用命令沙箱", value: JSON.stringify({ enabled: true, autoAllowBashIfSandboxed: true }, null, 2) },
                 { label: "严格沙箱", value: JSON.stringify({ enabled: true, autoAllowBashIfSandboxed: false }, null, 2) }
               ]}
-              onChange={(val) => onUpdate("sandbox", val)}
+              kind="object"
+              onCommit={(val) => onUpdate("sandbox", val)}
             />
           </section>
         </>
@@ -615,7 +491,8 @@ export function RunSettingsView({
                 { label: "Enabled (10k)", value: JSON.stringify({ type: "enabled", budgetTokens: 10000 }, null, 2) },
                 { label: "关闭思考", value: JSON.stringify({ type: "disabled" }, null, 2) }
               ]}
-              onChange={(val) => onUpdate("thinking", val)}
+              kind="object"
+              onCommit={(val) => onUpdate("thinking", val)}
             />
           </section>
         </>
@@ -627,30 +504,16 @@ export function RunSettingsView({
           <section className="settings-card">
             <div className="settings-card-head">
               <div>
-                <h3>调试与事件流开关</h3>
-                <p>按需开启底层日志、交互提示建议与 Hook 生命周期事件</p>
+                <h3>调试开关</h3>
+                <p>按需开启底层日志</p>
               </div>
             </div>
-            <div className="settings-switch-grid cols-3">
+            <div className="settings-switch-grid">
               <label className="toggle-row">
                 <input type="checkbox" aria-label="Debug 日志" checked={settings.debug} disabled={disabled} onChange={(e) => onUpdate("debug", e.target.checked)} />
                 <span>
                   <strong>Debug 日志</strong>
                   <small>输出详细诊断日志</small>
-                </span>
-              </label>
-              <label className="toggle-row">
-                <input type="checkbox" aria-label="提示建议" checked={settings.promptSuggestions} disabled={disabled} onChange={(e) => onUpdate("promptSuggestions", e.target.checked)} />
-                <span>
-                  <strong>提示建议</strong>
-                  <small>回复后生成后续追问</small>
-                </span>
-              </label>
-              <label className="toggle-row">
-                <input type="checkbox" aria-label="Hook 事件" checked={settings.includeHookEvents} disabled={disabled} onChange={(e) => onUpdate("includeHookEvents", e.target.checked)} />
-                <span>
-                  <strong>Hook 事件</strong>
-                  <small>在事件流中记录 Hook</small>
                 </span>
               </label>
             </div>
@@ -665,8 +528,8 @@ export function RunSettingsView({
             </div>
             <div className="settings-row-2col">
               <label className="settings-field">
-                <span>JS Runtime</span>
-                <select aria-label="JS Runtime" disabled={disabled} value={settings.executable} onChange={(e) => onUpdate("executable", e.target.value)}>
+                <span>JS 运行时</span>
+                <select aria-label="JS 运行时" disabled={disabled} value={settings.executable} onChange={(e) => onUpdate("executable", e.target.value)}>
                   <option value="">自动检测</option>
                   <option value="node">Node</option>
                   <option value="bun">Bun</option>
@@ -698,65 +561,12 @@ export function RunSettingsView({
                 <input aria-label="Debug 文件" disabled={disabled} placeholder="可选，日志输出文件路径" value={settings.debugFile} onChange={(e) => onUpdate("debugFile", e.target.value)} />
               </label>
               <label className="settings-field">
-                <span>Betas</span>
-                <input aria-label="Betas" disabled={disabled} placeholder="逗号分隔" value={settings.betas} onChange={(e) => onUpdate("betas", e.target.value)} />
+                <span>Beta 功能</span>
+                <input aria-label="Beta 功能" disabled={disabled} placeholder="逗号分隔" value={settings.betas} onChange={(e) => onUpdate("betas", e.target.value)} />
               </label>
             </div>
           </section>
         </>
-      )}
-
-      {/* ═══════ Skills 技能 ═══════ */}
-      {page === "skills" && (
-        <section className="settings-card">
-          <div className="settings-card-head">
-            <div>
-              <h3>Skills 能力管理</h3>
-              <p>选择运行期间加载的技能范围，或从技能目录一键添加</p>
-            </div>
-            <div className="settings-card-actions">
-              <button type="button" disabled={disabled} className="settings-mini-btn accent" onClick={() => setShowSkillCatalog(true)}>
-                浏览目录
-              </button>
-              <div className="settings-segmented" role="group" aria-label="Skills 模式">
-                <button className={skillEditorMode === "all" ? "active" : ""} type="button"
-                  onClick={() => { setSkillEditorMode("all"); onUpdate("skills", "all"); }}>全部</button>
-                <button className={skillEditorMode === "list" ? "active" : ""} type="button"
-                  onClick={() => { setSkillEditorMode("list"); onUpdate("skills", skillItems.filter((i) => i !== "all").join("\n")); }}>指定列表</button>
-                <button className={skillEditorMode === "off" ? "active" : ""} type="button"
-                  onClick={() => { setSkillEditorMode("off"); onUpdate("skills", ""); }}>关闭</button>
-              </div>
-            </div>
-          </div>
-
-          <div className="helper-card-meta">
-            <span className="profile-badge">{skillEditorMode === "all" ? "全部技能" : skillEditorMode === "off" ? "未启用" : `已选 ${skillItems.length} 个`}</span>
-          </div>
-
-          {skillEditorMode === "list" ? (
-            <>
-              {skillItems.length > 0 && (
-                <div className="settings-tag-list" aria-label="已选技能标签">
-                  {skillItems.map((id) => (
-                    <span className="settings-tag-chip" key={id}>
-                      {id}
-                      <button type="button" disabled={disabled} aria-label={`移除技能 ${id}`} onClick={() => removeSkill(id)}>×</button>
-                    </span>
-                  ))}
-                </div>
-              )}
-              <label className="settings-field wide">
-                <span>Skills 列表（每行一个 ID）</span>
-                <textarea className="helper-textarea" aria-label="Skills 列表" disabled={disabled} placeholder={"每行一个 skill id\nopenai-docs\nbrowser:control"} rows={4}
-                  value={settings.skills} onChange={(e) => onUpdate("skills", e.target.value)} />
-              </label>
-            </>
-          ) : (
-            <div className="settings-note-box">
-              {skillEditorMode === "all" ? "运行时将自动加载全部已安装的 Skills 能力。" : "当前不会显式传入 skills 配置。如需按需启用，可切换至「指定列表」或点击「浏览目录」。"}
-            </div>
-          )}
-        </section>
       )}
 
       {/* ═══════ 插件 ═══════ */}
@@ -812,8 +622,8 @@ export function RunSettingsView({
               placeholder='[{"type":"local","path":"/path/to/plugin"}]'
               rows={5}
               disabled={disabled}
-              expectArray
-              onChange={(val) => onUpdate("plugins", val)}
+                            kind="array"
+              onCommit={(val) => onUpdate("plugins", val)}
             />
           )}
         </section>
@@ -836,23 +646,15 @@ export function RunSettingsView({
             <div className="settings-card-head">
               <div>
                 <h3>其他底层覆盖项</h3>
-                <p>控制设置读取来源、Plan 模式附加指令与自定义审批工具</p>
+                <p>控制设置读取来源与 Plan 模式附加指令</p>
               </div>
             </div>
             <div className="settings-row-2col">
-              <label className="settings-field">
-                <span>Skills (raw)</span>
-                <input aria-label="Skills" disabled={disabled} placeholder="all 或每行一个 id" value={settings.skills} onChange={(e) => onUpdate("skills", e.target.value)} />
-              </label>
               <label className="settings-field">
                 <span>设置来源</span>
                 <input aria-label="设置来源" disabled={disabled} placeholder="user,project" value={settings.settingSources} onChange={(e) => onUpdate("settingSources", e.target.value)} />
               </label>
             </div>
-            <label className="settings-field wide">
-              <span>权限提示 MCP 工具名</span>
-              <input aria-label="权限提示 MCP 工具" disabled={disabled} placeholder="mcp__approval__prompt" value={settings.permissionPromptToolName} onChange={(e) => onUpdate("permissionPromptToolName", e.target.value)} />
-            </label>
             <label className="settings-field wide">
               <span>Plan 模式说明</span>
               <textarea aria-label="Plan 模式说明" disabled={disabled} rows={2} placeholder="仅计划模式生效" value={settings.planModeInstructions} onChange={(e) => onUpdate("planModeInstructions", e.target.value)} />
@@ -860,14 +662,6 @@ export function RunSettingsView({
           </section>
         </>
       )}
-
-      {showSkillCatalog ? (
-        <SkillsCatalog
-          onClose={() => setShowSkillCatalog(false)}
-          onAddSkill={addSkill}
-          existingIds={skillItems}
-        />
-      ) : null}
     </div>
   );
 }

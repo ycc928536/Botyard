@@ -9,9 +9,9 @@ it("keeps invalid edits out of saved SDK options and separates plugin drafts", (
   fireEvent.change(screen.getByLabelText("Raw SDK Options JSON"), {target:{value:"{"}});
   expect(screen.getByRole("alert")).toHaveTextContent("未保存");
   expect(update).not.toHaveBeenCalled();
-  fireEvent.change(screen.getByLabelText("选择 SDK 参数"), {target:{value:"6"}});
-  fireEvent.change(screen.getByLabelText("Plugins JSON"), {target:{value:"[]"}});
-  expect(update).toHaveBeenCalledWith("plugins", "[]");
+  fireEvent.change(screen.getByLabelText("选择 SDK 参数"), {target:{value:"4"}});
+  fireEvent.change(screen.getByLabelText("Extra Args JSON"), {target:{value:"{}"}});
+  expect(update).toHaveBeenCalledWith("extraArgs", "{}");
   fireEvent.change(screen.getByLabelText("选择 SDK 参数"), {target:{value:"0"}});
   expect(screen.getByLabelText("Raw SDK Options JSON")).toHaveValue("{");
 });

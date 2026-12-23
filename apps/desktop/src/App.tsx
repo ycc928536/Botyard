@@ -1,3 +1,5 @@
+import { isTauriRuntime } from "./utils/botStore";
+import { ShareChat } from "./components/ShareChat";
 import { ActivityMenu } from "./components/ActivityMenu";
 import { botRuntime, configureBotTurn } from "./utils/botPolicy";
 import { learnOnSuccess, mergeDecisions } from "./utils/botLearning";
@@ -22,7 +24,7 @@ import { ChevronDownIcon, FolderIcon, TasksIcon } from "./components/Icons";
 import { BotPicker } from "./components/BotPicker";
 import { TeamSteps } from "./components/TeamPanel";
 import { SidePanel, loadPanel, type PanelTab } from "./components/SidePanel";
-import { buildBotPreamble } from "./utils/botPreamble";
+import { composeTurnPrompt, promptMode } from "./utils/systemPrompts";
 import { deleteBot, initBots, loadBots, saveBot, saveBuiltinPolicy, type Bot } from "./utils/bots";
 import { loadAllItems, loadItems, updateItemStatus } from "./utils/botItemsStore";
 import type { BotItem } from "@app/protocol";
@@ -30,31 +32,45 @@ import { CommandPalette } from "./components/CommandPalette";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Composer } from "./components/Composer";
 import { DiffCard } from "./components/DiffCard";
+import { filesChangedBetween } from "./utils/changedFiles";
+import type { AgentEvent } from "./services/agentClient";
+import { prepareBundledTurn } from "./utils/bundledSkills";
+import { IMAGE_READ_ERROR } from "@app/protocol";
+import { planChatHistory, summarizeChat } from "./utils/chatHistory";
+import { chatImages, IMAGE_HINT, isPastedImage } from "./utils/chatImages";
 import { ModelSwitchDialog } from "./components/ModelSwitchDialog";
 import { RunSettingsPanel } from "./components/RunSettingsPanel";
 import { Sidebar } from "./components/Sidebar";
 import { ThreadTopbar } from "./components/ThreadTopbar";
 import { ConversationHistory } from "./components/ConversationHistory";
+import { TaskChecklist } from "./components/TaskChecklist";
+import { activityFor } from "./utils/activity";
 import { RunElapsed, RunSummary } from "./components/RunFooter";
 import { createStreamBatch } from "./utils/streamBatch";
 import { ApprovalPromptCard } from "./components/ApprovalPromptCard";
 import { FileEditorPanel } from "./components/FileEditorPanel";
+import { FilePreviewPanel } from "./components/FilePreviewPanel";
+import { findReadPath } from "./utils/readPaths";
+import { applyUiScale } from "./utils/uiScale";
 import { RunDetailsPanel } from "./components/RunDetailsPanel";
 import { createAgentClient, unknownErrorMessage } from "./services/agentClient";
-import { createTaskWorktree, loadGitDiffSummary, loadGitFilePatch, restoreGitChanges } from "./services/gitDiff";
+import { createTaskWorktree, loadGitChangeMarks, loadGitDiffSummary, loadGitFilePatch, restoreGitChanges } from "./services/gitDiff";
 import { loadRunSettingsFallback, loadRunSettings, persistRunSettings } from "./services/settingsStore";
 import { loadWorkspaceState, loadWorkspaceStateFallback, persistWorkspaceState } from "./services/workspaceStore";
-import { applyAgentEvent, createMessage, createUserMessage, displayTextFromPrompt, promptWithContext } from "./utils/transcript";
-import { sdkOptionsFromSettings, trimmedOrUndefined, toolList } from "./utils/sdkOptions";
+import { applyAgentEvent, createMessage, createUserMessage, displayTextFromPrompt, splitPromptContext, expireApprovals, promptWithContext, resolveApproval } from "./utils/transcript";
+import { confirmAction } from "./utils/confirm";
+import { sdkOptionsFromSettings, trimmedOrUndefined, toolList, toolSet, lineList } from "./utils/sdkOptions";
 import { mcpServersForSdk } from "./utils/mcp";
 import { activeModelProfile, findProjectByThread, findThread, modelLabel, projectIdFromPath, projectNameFromPath, selectedDialogPath, withTimeout } from "./utils/misc";
 import { createStreamControl } from "./utils/streamControl";
 import { collectHistory, excerpt, HISTORY_LIMIT } from "./utils/turnRequest";
 import { appendToClaudeMd, discardKnowledgeNote, pendingKnowledgeNotes, type PendingKnowledge } from "./utils/knowledgeMigration";
 import { settleTaskRun } from "./utils/taskSettlement";
+import { findEmptyThread, shouldContinueSession, touchThread } from "./utils/threads";
 import { createTaskQueue } from "./utils/taskQueue";
 import { createCloseHandler, createWorkspacePersistence } from "./utils/workspacePersistence";
-import { APPROVAL_DECISION_STALLED_MESSAGE, APPROVAL_DECISION_TIMEOUT_MESSAGE, APPROVAL_DECISION_TIMEOUT_MS, composeSystemPrompt, defaultRunSettings, defaultWorkspaceState } from "./constants";
+import type { FileReference } from "./utils/openEditor";
+import { APPROVAL_DECISION_STALLED_MESSAGE, APPROVAL_DECISION_TIMEOUT_MESSAGE, APPROVAL_DECISION_TIMEOUT_MS, defaultRunSettings, defaultWorkspaceState, PERMISSION_MODE_OPTIONS } from "./constants";
 import type { AgentClient } from "./services/agentClient";
 import type { PermissionMode } from "@app/protocol";
 import type { ApprovalState, ChangedFile, Project, RunSettings, RunSettingsUpdater, RunState, TaskRun, ThreadItem, TranscriptItem, WorkspaceState } from "./types/app";
@@ -63,18 +79,38 @@ type AppProps = {
   agentClient?: AgentClient;
 };
 
+/** An unreadable file is not the model's fault. */
+const withHint = (text: string) => text.includes(IMAGE_READ_ERROR) ? text : `${text}\n${IMAGE_HINT}`;
+
+/** Adds the hint to whichever way the stream reports a failed request. */
+function withImageHint(event: AgentEvent): AgentEvent {
+  const add = withHint;
+  if (event.type === "error") return { ...event, message: add(event.message) };
+  if (event.type !== "result" || !event.subtype.startsWith("error")) return event;
+  if ([event.result, ...(event.errors ?? [])].some(text => text?.includes(IMAGE_READ_ERROR))) return event;
+  return { ...event, ...(event.result ? { result: add(event.result) } : {}), errors: event.errors?.length ? event.errors.map(add) : [IMAGE_HINT] };
+}
+
 export function App({ agentClient }: AppProps = {}) {
   const clientRef = useRef<AgentClient>(agentClient ?? createAgentClient());
   const codexRef = useRef(createCodexClient());
   const plans = useRef(new Map<string, Assignment[]>());
   const [progress, setProgress] = useState<Record<string, TeamProgress | undefined>>({});
   const saveProjectImmediately = useRef(false);
-  // The queue runs one task at a time and team members serialize checkpoint writes.
-  const saveBarrier = useRef<{
-    id:string; snapshot?:TaskRun["teamRecovery"]; resolve:()=>void; reject:(error:unknown)=>void
-  } | undefined>(undefined);
+  // Per-task persistence barriers so concurrent threads never overwrite each other.
+  const saveBarriers = useRef(new Map<string, {
+    snapshot?:TaskRun["teamRecovery"]; resolve:()=>void; reject:(error:unknown)=>void
+  }>());
   function waitForTaskSave(id:string,snapshot?:TaskRun["teamRecovery"]) {
-    return new Promise<void>((resolve,reject)=>{ saveBarrier.current={id,snapshot,resolve,reject}; });
+    return new Promise<void>((resolve,reject)=>{
+      // A newer wait supersedes the old one, but earlier callers still wait for the real flush.
+      const previous = saveBarriers.current.get(id);
+      saveBarriers.current.set(id,{
+        snapshot,
+        resolve: () => { resolve(); previous?.resolve(); },
+        reject: (error) => { reject(error); previous?.reject(error); }
+      });
+    });
   }
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const conversationRef = useRef<HTMLElement | null>(null);
@@ -147,7 +183,10 @@ export function App({ agentClient }: AppProps = {}) {
   const [pendingNotes, setPendingNotes] = useState<PendingKnowledge[]>([]);
   const [noteMigrationError, setNoteMigrationError] = useState("");
   const [isRunDetailsOpen, setIsRunDetailsOpen] = useState(false);
+  const liveRequests = useRef(new Map<string, { permissionMode?: PermissionMode }>());
+  const [preview, setPreview] = useState<{ threadId: string; fileRef: FileReference }>();
   const [runSettings, setRunSettingsState] = useState<RunSettings>(() => loadRunSettingsFallback(defaultRunSettings));
+  useEffect(() => { void applyUiScale(runSettings.appearance.fontSize).catch(() => {}); }, [runSettings.appearance.fontSize]);
   const [streamPhaseByThread, setStreamPhaseByThread] = useState<Record<string, "idle" | "thinking" | "generating">>({});
   const streamControlRef = useRef(createStreamControl());
   const workspacePersistenceRef = useRef(createWorkspacePersistence(persistWorkspaceState, 600));
@@ -155,7 +194,20 @@ export function App({ agentClient }: AppProps = {}) {
   const runSettingsRef = useRef(runSettings);
   const scheduledTaskRunIdsRef = useRef(new Set<string>());
   const taskQueueRef = useRef<ReturnType<typeof createTaskQueue<string>> | null>(null);
-  if (!taskQueueRef.current) taskQueueRef.current = createTaskQueue(executeTaskRun);
+  if (!taskQueueRef.current) {
+    taskQueueRef.current = createTaskQueue(
+      executeTaskRun,
+      (taskRunId) => {
+        const task = workspaceStateRef.current.taskRunsById[taskRunId];
+        // Tasks sharing a working directory run one at a time so checkpoints don't overlap;
+        // isolated-worktree threads own their directory and may run in parallel.
+        const state = workspaceStateRef.current;
+        const thread = task && (state.chats?.find(item => item.id === task.threadId) ?? findThread(state.projects, task.threadId));
+        const shared = task?.cwd && thread?.workspaceMode !== "isolated";
+        return shared ? `cwd:${task.cwd}` : `thread:${task?.threadId ?? ""}`;
+      }
+    );
+  }
   const { activeThreadId, projects: allProjects, runStateByThread } = workspaceState;
   const projects = useMemo(() => visibleProjects(allProjects), [allProjects]);
   const waitingThreads = useMemo(() => new Set(Object.keys(progress).filter(id => progress[id]?.phase === "waiting")), [progress]);
@@ -164,7 +216,6 @@ export function App({ agentClient }: AppProps = {}) {
   const chat = chats.find(item => item.id === activeThreadId);
   const linked = chat && projects.find(project => project.id === chat.projectId && project.path);
   const standalone = !!chat && !linked;
-  const composerReferences = standalone ? [] : attachments[activeThreadId] ?? [];
   const emptyWorkspace = !projects.length && !chat;
   const emptyProject: Project = { id: "", name: "", threads: [{ id: "", title: "", age: "", status: "idle" }] };
 
@@ -176,15 +227,35 @@ export function App({ agentClient }: AppProps = {}) {
   const [botItems, setBotItems] = useState<Record<string, BotItem[]>>({});
   const [sidePanel,setSidePanel] = useState(loadPanel);
   const [dirtySettings,setDirtySettings] = useState(false);
+  const [dirtyFile,setDirtyFile] = useState(false);
+  const [editorEpoch,setEditorEpoch] = useState(0);
+  // Unsaved text stays tied to the directory it was opened in, so it can never be written elsewhere.
+  const editorCwd = useRef("");
   useEffect(()=>{
     try { localStorage.setItem("am.sidePanel",JSON.stringify(sidePanel)); } catch { /* Storage unavailable */ }
   },[sidePanel]);
 
-  function canLeave() {
-    return !dirtySettings || window.confirm("Bot 设置尚未保存，放弃修改吗？");
+  /** Nothing unsaved → undefined, so callers stay synchronous; otherwise the user's answer. */
+  function leaveGuard(): Promise<boolean> | undefined {
+    if (!dirtySettings && !dirtyFile) return undefined;
+    const what = dirtySettings && dirtyFile ? "Bot 设置和打开的文件都" : dirtySettings ? "Bot 设置" : "打开的文件";
+    return confirmAction(`${what}尚未保存，放弃修改吗？`).then(ok => {
+      // Remount the editor so the discarded text does not linger.
+      if (ok && dirtyFile) { setEditorEpoch(epoch => epoch + 1); setDirtyFile(false); }
+      return ok;
+    });
+  }
+  function whenLeaving(action: () => void) {
+    const leave = leaveGuard();
+    if (!leave) return action();
+    void leave.then(ok => { if (ok) action(); });
   }
 
   const activeBot = bots.find(bot => bot.id === activeThread.botId);
+  // Chat-only shows just the pasted images; other references stay stored for when a project is linked.
+  const chatOnlyComposer = standalone || !!activeBot?.noTools;
+  const composerReferences = (attachments[activeThreadId] ?? []).filter(item => !chatOnlyComposer || isPastedImage(item));
+  const clearSent = () => setComposerReferences(current => current.filter(item => !composerReferences.includes(item)));
   const botNamesByThread = useMemo(() => {
     const names = new Map(bots.map(bot => [bot.id, bot.name]));
     return Object.fromEntries(projects.flatMap(project => project.threads.flatMap(thread =>
@@ -283,12 +354,20 @@ export function App({ agentClient }: AppProps = {}) {
   useEffect(() => {
     if (!workspaceReady) return;
     workspacePersistenceRef.current.schedule(workspaceState);
-    const barrier=saveBarrier.current;
-    const task=barrier && workspaceState.taskRunsById[barrier.id];
-    if (barrier && task?.status!=="queued" &&
-        (task?.status!=="running" || !barrier.snapshot || task.teamRecovery===barrier.snapshot)) {
-      saveBarrier.current=undefined;
-      void workspacePersistenceRef.current.flush().then(barrier.resolve,barrier.reject);
+    const ready: Array<{ resolve: () => void; reject: (error: unknown) => void }> = [];
+    for (const [id, barrier] of saveBarriers.current) {
+      const task = workspaceState.taskRunsById[id];
+      if (task?.status !== "queued" &&
+          (task?.status !== "running" || !barrier.snapshot || task.teamRecovery === barrier.snapshot)) {
+        saveBarriers.current.delete(id);
+        ready.push(barrier);
+      }
+    }
+    if (ready.length) {
+      void workspacePersistenceRef.current.flush().then(
+        () => ready.forEach(barrier => barrier.resolve()),
+        error => ready.forEach(barrier => barrier.reject(error))
+      );
     } else if (saveProjectImmediately.current) {
       saveProjectImmediately.current = false;
       void workspacePersistenceRef.current.flush().catch(error => console.error("保存工作区失败", error));
@@ -446,6 +525,7 @@ export function App({ agentClient }: AppProps = {}) {
     setStreamPhaseByThread((current) => ({ ...current, [submittedThreadId]: "thinking" }));
     const settings = runSettingsRef.current;
     const profile = activeModelProfile(settings);
+    let hasImages = false;
 
     try {
       await started;
@@ -472,8 +552,39 @@ export function App({ agentClient }: AppProps = {}) {
         ? resumeContext(state.runStateByThread[submittedThreadId],Math.min(5000,Math.floor(prior/2))) : "";
       const summary = excerpt(thread.summary ?? "",Math.floor(prior/3));
       const history = includeHistory || thread.team || profile.failoverId ? collectHistory(transcript, thread.contextStart, Math.max(0,prior-summary.length-hint.length)) : "";
+      // Turns without a session only carry an excerpt; say so once per context when rows were left out.
+      if (includeHistory && !chatOnly && !thread.team && collectHistory(transcript, thread.contextStart, Infinity).length > history.length) {
+        const notice = "对话较长，本次只带了最近的部分历史给模型。";
+        updateRunStateFor(submittedThreadId, previous => {
+          const from = previous.transcript.findIndex(item => item.id === thread.contextStart);
+          return previous.transcript.slice(from + 1).some(item => item.text === notice) ? previous
+            : { ...previous, transcript: [...previous.transcript, createMessage(notice, undefined, "subtle")] };
+        });
+      }
+      const bundledTurn = async (member: Bot | undefined, turn: { tools: Parameters<typeof prepareBundledTurn>[0]["tools"]; cwd?: string }, codex: boolean) => {
+        const skills = prepareBundledTurn({
+          bot: member, codex, ...turn,
+          skillsMode: settings.skillsMode, skillsList: lineList(settings.skills) ?? [],
+        });
+        const dropped = skills.droppedNote;
+        if (dropped && !streamControlRef.current.isCancelled(submittedThreadId)) {
+          updateRunStateFor(submittedThreadId, previous => previous.transcript.some(item => item.text === dropped) ? previous
+            : { ...previous, transcript: [...previous.transcript, createMessage(dropped, undefined, "subtle")] });
+        }
+        return skills;
+      };
+      const tools = chatOnly || thread.comparison ? [] : toolSet(settings.tools);
+      // Group members each get their own, inside runTeam.
+      const skills = thread.team ? undefined : await bundledTurn(bot, {
+        tools,
+        cwd: chatOnly ? undefined : submittedCwd,
+      }, engine === "codex");
+      if (streamControlRef.current.isCancelled(submittedThreadId)) return;
+      // Codex has no image input here, so its prompt keeps the file paths.
+      const pictures = chatOnly && engine === "sdk" ? chatImages(taskRun.prompt, transcript, thread.contextStart) : undefined;
       const request = {
-        prompt: [summary && "历史摘要（仅作参考）\n"+summary,taskRun.prompt].filter(Boolean).join("\n\n"),
+        prompt: [summary && "历史摘要（仅作参考）\n"+summary,pictures?.text ?? taskRun.prompt,pictures?.note].filter(Boolean).join("\n\n"),
+        ...(pictures?.images.length ? { images: pictures.images } : {}),
         threadId: submittedThreadId,
         apiKey: trimmedOrUndefined(profile.apiKey),
         baseUrl: trimmedOrUndefined(profile.baseUrl),
@@ -485,18 +596,25 @@ export function App({ agentClient }: AppProps = {}) {
         allowedTools: toolList(settings.allowedTools),
         disallowedTools: toolList(settings.disallowedTools),
         sessionId: chatOnly || bot?.policy ? undefined : sessionId,
-        systemPrompt: bot || thread.team
-          ? ["按所分配的角色和用户目标工作，使用用户的语言。说明信息缺口，保护隐私，未经授权不执行外部操作。", settings.systemPrompt, buildBotPreamble(bot,{project:submittedCwd,query:taskRun.prompt})].filter(Boolean).join("\n\n")
-          : composeSystemPrompt(settings.systemPrompt),
+        // A group only hands over the user's extra instructions; runTeam composes each member's prompt.
+        systemPrompt: thread.team ? settings.systemPrompt : composeTurnPrompt({
+          mode: promptMode({ bot, cwd: chatOnly ? undefined : submittedCwd, tools, permissionMode: settings.permissionMode, codex: engine === "codex" }),
+          codex: engine === "codex", userPrompt: settings.systemPrompt, bot,
+          project: submittedCwd, query: taskRun.prompt, inlineSkills: skills?.inline,
+        }),
         ...(bot?.home && !bot.noTools ? { botHome: bot.home } : {}),
         mcpServers: mcpServersForSdk(settings.mcpServers),
         ...(chatOnly ? {
           tools: [], allowedTools: [], mcpServers: {}, permissionMode: "plan" as const, settingSources: []
         } : sdkOptionsFromSettings(settings)),
+        ...(skills?.bundledSkills ? { bundledSkills: skills.bundledSkills } : {}),
+        ...(skills?.skills ? { skills: skills.skills } : {}),
         ...(engine==="codex" && !thread.team ? {model:state.codexModel || undefined,effort:state.codexEffort || undefined,workspaceMode:thread.workspaceMode} : {}),
+        ...(shouldContinueSession({sessionId,team:!!thread.team,policy:!!bot?.policy}) ? {} : {continue:undefined}),
         ...(resuming ? {continue:false,resumeSessionAt:undefined,forkSession:false} : {}),
         ...(thread.comparison ? {permissionMode:"plan" as const, tools:[], allowedTools:[], mcpServers:{}, sdkOptions:undefined} : {})
       };
+      hasImages = !!pictures?.images.length;
       const approved = plans.current.get(taskRunId);
       plans.current.delete(taskRunId);
       const batch = createStreamBatch(reduce => {
@@ -515,8 +633,42 @@ export function App({ agentClient }: AppProps = {}) {
         catch (error) { recordCheckpoint({checkpointError:"未创建检查点："+String(error)}); }
         if(streamControlRef.current.isCancelled(submittedThreadId)) return;
       }
-      const single = includeHistory && (history || hint)
+      // In a folder shared with the user's own work, the card only lists what this turn touches.
+      const thisTurnOnly = !chatOnly && !!submittedCwd && thread.workspaceMode !== "isolated";
+      const marksBefore = thisTurnOnly ? await loadGitChangeMarks(submittedCwd!) : undefined;
+      if (thisTurnOnly && streamControlRef.current.isCancelled(submittedThreadId)) return;
+      let single = includeHistory && (history || hint)
         ? { ...request, prompt: [history && "最近会话记录（供参考）\n"+history,hint,"当前任务："+request.prompt].filter(Boolean).join("\n") } : request;
+      if (chatOnly && !thread.team && !thread.comparison) {
+        const stopped = () => streamControlRef.current.isCancelled(submittedThreadId);
+        const plan = planChatHistory({ transcript, contextStart: thread.contextStart, chatSummary: thread.chatSummary,
+          promptLength: taskRun.prompt.length + summary.length + hint.length, inputLimit: bot?.policy?.inputLimit });
+        let earlier = plan.summary;
+        let recent = plan.recent;
+        if (plan.compress) {
+          // Only the connection settings are wanted, so the size check gets an empty turn.
+          const base = { ...request, prompt: "", systemPrompt: undefined };
+          const result = await summarizeChat({ client: engine === "codex" ? client : clientRef.current,
+            request: bot ? configureBotTurn(bot, base, settings, engine === "codex", state) : base,
+            source: plan.compress.source, limit: plan.summaryLimit, cancelled: stopped });
+          if (!result) return;
+          earlier = result.text;
+          recent = plan.compress.recent;
+          const chatSummary = { text: result.text, until: plan.compress.until };
+          const notice = result.extracted ? "较早的对话已摘录要点，细节可能不完整。" : "较早的对话已压缩成摘要，细节可能不完整。";
+          const mark = (item: ThreadItem) => item.id === submittedThreadId ? { ...item, chatSummary } : item;
+          setWorkspaceState(current => ({ ...current, chats: current.chats?.map(mark),
+            projects: current.projects.map(project => ({ ...project, threads: project.threads.map(mark) })) }));
+          updateRunStateFor(submittedThreadId, previous =>
+            [...previous.transcript].reverse().find(item => item.tone === "subtle")?.text === notice ? previous
+              : { ...previous, transcript: [...previous.transcript, createMessage(notice, undefined, "subtle")] });
+        }
+        single = earlier || recent || hint ? { ...request, prompt: [
+          earlier && "较早对话的摘要（仅供参考）\n" + earlier, recent && "最近会话记录（供参考）\n" + recent,
+          hint, "当前任务：" + request.prompt,
+        ].filter(Boolean).join("\n") } : request;
+      }
+      liveRequests.current.set(submittedThreadId, single);
       const cancelled=()=>streamControlRef.current.isCancelled(submittedThreadId);
       function sdkClient(member?:Bot, switched?:()=>void) {
         return withBackup(clientRef.current,settings,member?.policy?.profileId,cancelled,(backup,reason)=>{
@@ -551,6 +703,7 @@ export function App({ agentClient }: AppProps = {}) {
           })
         })),
         team: thread.team, codex: thread.runtime === "codex", bots: loadBots(), client, request, history, approved,
+        bundled: (member, turn) => bundledTurn(member, turn, botRuntime(member, thread.runtime) === "codex"),
         cancelled: () => streamControlRef.current.isCancelled(submittedThreadId),
         defer: plan => plans.current.set(taskRunId, plan),
         progress: value => {
@@ -570,11 +723,12 @@ export function App({ agentClient }: AppProps = {}) {
         () => streamControlRef.current.isCancelled(submittedThreadId));
       try {
         for await (const event of stream) {
-          if (streamControlRef.current.isCancelled(submittedThreadId)) continue;
+          if (streamControlRef.current.isCancelled(submittedThreadId)) break;
+          const shown = pictures?.images.length ? withImageHint(event) : event;
           if (event.type === "text_delta" && streamControlRef.current.markFirstDelta(submittedThreadId)) {
             setStreamPhaseByThread(current => ({ ...current, [submittedThreadId]: "generating" }));
           }
-          batch.push(event);
+          batch.push(shown);
         }
       } finally {
         batch.flush();
@@ -585,7 +739,13 @@ export function App({ agentClient }: AppProps = {}) {
       }
       if (streamControlRef.current.isCancelled(submittedThreadId)) return;
       if (!chatOnly && submittedCwd && !plans.current.has(taskRunId)) {
-        const changedFiles = await loadGitDiffSummary(submittedCwd);
+        let changedFiles: ChangedFile[] = [];
+        if (!thisTurnOnly) {
+          changedFiles = await loadGitDiffSummary(submittedCwd);
+        } else if (marksBefore) {
+          const marksAfter = await loadGitChangeMarks(submittedCwd);
+          if (marksAfter) changedFiles = filesChangedBetween(await loadGitDiffSummary(submittedCwd), marksBefore, marksAfter);
+        }
         if (streamControlRef.current.isCancelled(submittedThreadId)) return;
         if (changedFiles.length > 0) {
           setWorkspaceState((current) => {
@@ -611,7 +771,8 @@ export function App({ agentClient }: AppProps = {}) {
       }));
     } catch (error) {
       if (streamControlRef.current.isCancelled(submittedThreadId)) return;
-      const message = unknownErrorMessage(error, "Agent stream failed");
+      const failure = unknownErrorMessage(error, "Agent stream failed");
+      const message = hasImages ? withHint(failure) : failure;
       setWorkspaceState(current => settleTaskRun(current, {
         taskRunId, threadId: submittedThreadId, outcome: { type: "error", message }, emptyRunState
       }));
@@ -714,31 +875,34 @@ export function App({ agentClient }: AppProps = {}) {
   }
 
   async function createBot(bot:Bot) {
-    if (!canLeave()) throw new Error("已取消新建 Bot。");
+    const leave = leaveGuard();
+    if (leave && !(await leave)) throw new Error("已取消新建 Bot。");
     await updateBot(bot.id,bot);
     openBot(bot.id,bot);
     openSidePanel("settings");
   }
 
-  function showBotPanel(id:string, tab:PanelTab) {
-    if (!canLeave()) return;
+  async function showBotPanel(id:string, tab:PanelTab) {
+    const leave = leaveGuard();
+    if (leave && !(await leave)) return;
     openBot(id);
     openSidePanel(tab);
   }
 
   const pickerProps = {
-    bots, needsYou:needsYouByBot, onSave:createBot, onSettings:(id:string)=>showBotPanel(id,"settings")
+    bots, client:clientRef.current, skillsMode:runSettings.skillsMode, needsYou:needsYouByBot, onSave:createBot, onSettings:(id:string)=>showBotPanel(id,"settings")
   };
 
-  function selectConversation(threadId: string, checked=false) {
-    if (!checked && threadId!==activeThreadId && !canLeave()) return;
+  async function selectConversation(threadId: string, checked=false) {
+    const leave = !checked && threadId!==activeThreadId ? leaveGuard() : undefined;
+    if (leave && !(await leave)) return;
     if (window.innerWidth <= 940) setSidebarToggled(false);
     setWorkspaceState(current => ({ ...current, activeThreadId: threadId }));
   }
 
   function createChat(fields: Partial<ThreadItem>) {
     const id = crypto.randomUUID();
-    const item: ThreadItem = { id, title: "主聊天", age: "刚刚", status: "active", ...fields };
+    const item: ThreadItem = { id, title: "主聊天", age: "刚刚", updatedAt: Date.now(), status: "active", ...fields };
     if (window.innerWidth <= 940) setSidebarToggled(false);
     saveProjectImmediately.current = true;
     setWorkspaceState(current => ({ ...current, activeThreadId: id, chats: [item, ...current.chats ?? []],
@@ -747,13 +911,15 @@ export function App({ agentClient }: AppProps = {}) {
     return id;
   }
 
-  function createGroup(value: Team) {
-    if (!canLeave()) return;
+  async function createGroup(value: Team) {
+    const leave = leaveGuard();
+    if (leave && !(await leave)) return;
     createChat({ title: "会话 1", team: value });
   }
 
-  function startGroupSession(source: ThreadItem) {
-    if (!canLeave()) return;
+  async function startGroupSession(source: ThreadItem) {
+    const leave = leaveGuard();
+    if (leave && !(await leave)) return;
     if (!source.team) return;
     const id = source.groupId ?? source.id;
     const existing = groupThreads(workspaceState, id);
@@ -768,7 +934,7 @@ export function App({ agentClient }: AppProps = {}) {
     else handleNewThread();
   }
 
-  function removeGroup(id: string, single = false) {
+  async function removeGroup(id: string, single = false) {
     const ids = single ? new Set([id]) : new Set(groupThreads(workspaceState, id).map(item => item.id));
     const freshId = crypto.randomUUID();
     const remove = (state: WorkspaceState) => single
@@ -777,7 +943,8 @@ export function App({ agentClient }: AppProps = {}) {
     const next = remove(workspaceState);
     if (next === workspaceState) return;
     if (ids.has(activeThreadId)) {
-      if (!canLeave()) return;
+      const leave = leaveGuard();
+      if (leave && !(await leave)) return;
       setIsFileEditorOpen(false);
       setIsRunDetailsOpen(false);
       setIsModelSwitchOpen(false);
@@ -857,16 +1024,40 @@ export function App({ agentClient }: AppProps = {}) {
     handleSubmit(text);
   }
 
-  function editMessage(message: TranscriptItem) {
+  async function editMessage(message: TranscriptItem) {
     if (composerValue || composerReferences.length) {
-      if (!window.confirm("用这条消息替换当前草稿和附件？")) return;
+      if (!(await confirmAction("用这条消息替换当前草稿和附件？"))) return;
     }
     setComposerValue(message.text);
-    setComposerReferences(standalone || runState.transcript.indexOf(message) <= boundaryIndex ? [] : message.contextReferences ?? []);
+    const restored = runState.transcript.indexOf(message) <= boundaryIndex ? []
+      : (message.contextReferences ?? []).filter(item => !chatOnlyComposer || isPastedImage(item));
+    setComposerReferences(current => [...current.filter(item => !composerReferences.includes(item)), ...restored]);
     document.querySelector<HTMLTextAreaElement>(".composer-stack textarea")?.focus();
   }
 
   const outbox = workspaceState.outbox?.[activeThreadId] ?? [];
+  // Group, comparison and access-limited Bot runs keep the mode they were started with.
+  const canSwitchPermission = runState.status === "running" && !team && !activeThread.comparison && !!activeCwd &&
+    !activeBot?.noTools && !activeBot?.policy?.access && botRuntime(activeBot, runtime) === "sdk" &&
+    typeof clientRef.current.setPermissionMode === "function";
+
+  async function changePermissionMode(permissionMode: PermissionMode) {
+    setRunSettings(current => ({ ...current, permissionMode }));
+    if (!canSwitchPermission) return;
+    const threadId = activeThreadId;
+    const note = (text: string) => updateRunStateFor(threadId, state => ({
+      ...state, transcript: [...state.transcript, createMessage(text, undefined, "subtle")] }));
+    try {
+      if (!await clientRef.current.setPermissionMode!(threadId, permissionMode)) return;
+      // A backup-model retry rebuilds the run from this request.
+      const request = liveRequests.current.get(threadId);
+      if (request) request.permissionMode = permissionMode;
+      note(`本轮权限已切换为「${PERMISSION_MODE_OPTIONS.find(mode => mode.value === permissionMode)?.label ?? permissionMode}」`);
+    } catch (error) {
+      note("切换权限失败，本轮仍按原模式运行：" + unknownErrorMessage(error, "未知错误"));
+    }
+  }
+
   const canSteer = runState.status === "running" && !team && botRuntime(activeBot, runtime) === "sdk" && typeof clientRef.current.sendPromptToThread === "function";
   function changeQueue(edit:(items:typeof outbox)=>typeof outbox, threadId = activeThreadId) {
     setWorkspaceState(s=>({...s,outbox:{...s.outbox,[threadId]:edit(s.outbox?.[threadId]??[])}}));
@@ -877,8 +1068,10 @@ export function App({ agentClient }: AppProps = {}) {
     if (!prompt || waiting || runState.pendingApprovalId) return;
     const submittedThreadId = activeThreadId;
     const submittedCwd = activeCwd;
-    setComposerValue(""); setComposerReferences([]);
-    if (!interrupt && canSteer && clientRef.current.sendPromptToThread) {
+    const withImage = chatOnlyComposer && composerReferences.some(isPastedImage);
+    setComposerValue(""); clearSent();
+    // A steered message is text only, so one with an image waits its turn.
+    if (!interrupt && !withImage && canSteer && clientRef.current.sendPromptToThread) {
       stickToBottomRef.current = true;
       setIsPinned(true);
       void clientRef.current.sendPromptToThread(submittedThreadId, prompt).then((sentId) => {
@@ -935,7 +1128,8 @@ export function App({ agentClient }: AppProps = {}) {
     };
     stickToBottomRef.current = true;
     setIsPinned(true);
-    setWorkspaceState((current) => {
+    setWorkspaceState((state) => {
+      const current = touchThread(state, submittedThreadId);
       const previous = current.runStateByThread[submittedThreadId] ?? emptyRunState;
       const thread = chat ?? findThread(current.projects, submittedThreadId);
       const firstLine = displayTextFromPrompt(prompt).split(/\r?\n/)[0].trim();
@@ -972,13 +1166,15 @@ export function App({ agentClient }: AppProps = {}) {
     });
     if (!retry) {
       setComposerValue("");
-      setComposerReferences([]);
+      clearSent();
     }
   }
 
-  function handleResume(task: TaskRun) {
+  async function handleResume(task: TaskRun) {
     const thread=threads.find(t=>t.id===task.threadId);
-    if (!thread || waitingThreads.has(thread.id) || (thread.id!==activeThreadId && !canLeave())) return;
+    if (!thread || waitingThreads.has(thread.id)) return;
+    const leave = thread.id!==activeThreadId ? leaveGuard() : undefined;
+    if (leave && !(await leave)) return;
     const cwd=resumeCwd(thread);
     if (!canResume(task,thread,runStateByThread[thread.id],cwd)) return;
     setTab(undefined);
@@ -1016,32 +1212,43 @@ export function App({ agentClient }: AppProps = {}) {
       const previous = current.runStateByThread[activeThreadId] ?? emptyRunState;
       const currentTaskRun = current.taskRunsById[activeTaskRun.id];
       return {
-        ...current,
+        ...touchThread(current, activeThreadId),
         taskRunsById: currentTaskRun ? {
           ...current.taskRunsById,
           [activeTaskRun.id]: { ...currentTaskRun, status: "cancelled", completedAt: Date.now() }
         } : current.taskRunsById,
         runStateByThread: {
           ...current.runStateByThread,
-          [activeThreadId]: {
+          [activeThreadId]: expireApprovals({
             ...previous,
             transcript: [...previous.transcript, { ...createMessage("运行已取消。"), tone: "subtle" }],
-            status: "cancelled",
-            pendingApprovalId: undefined,
-            pendingApprovalMessage: undefined,
-            pendingApprovalToolName: undefined
-          }
+            status: "cancelled"
+          })
         }
       };
     });
   }
 
-  function handleNewThread(projectId = activeProject.id, patch: Partial<ThreadItem> = {}) {
-    if (!canLeave()) return;
+  async function handleNewThread(projectId = activeProject.id, patch: Partial<ThreadItem> = {}) {
+    const leave = leaveGuard();
+    if (leave && !(await leave)) return;
     if (window.innerWidth <= 940) setSidebarToggled(false);
     const project = projects.find((item) => item.id === projectId);
     if (!project?.path) {
       void handleOpenProject();
+      return;
+    }
+
+    // A patch asks for a particular kind of chat; a plain "new chat" can reuse an untouched one.
+    const empty = Object.keys(patch).length ? undefined : findEmptyThread(project, workspaceStateRef.current);
+    if (empty) {
+      setWorkspaceState(current => ({
+        ...current,
+        activeThreadId: empty.id,
+        projects: current.projects.map(item => item.id !== projectId ? item : {
+          ...item, threads: item.threads.map((thread): ThreadItem => ({ ...thread, status: thread.id === empty.id ? "active" : "idle" }))
+        })
+      }));
       return;
     }
 
@@ -1050,6 +1257,7 @@ export function App({ agentClient }: AppProps = {}) {
       id: newThreadId,
       title: "新对话",
       age: "刚刚",
+      updatedAt: Date.now(),
       status: "active",
       ...patch
     };
@@ -1079,7 +1287,8 @@ export function App({ agentClient }: AppProps = {}) {
   }
 
   async function handleNewIsolatedTask(projectId = activeProject.id) {
-    if (!canLeave()) return;
+    const leave = leaveGuard();
+    if (leave && !(await leave)) return;
     const project = projects.find((item) => item.id === projectId);
     const sourceCwd = trimmedOrUndefined(project?.path ?? "");
     if (!sourceCwd) {
@@ -1094,6 +1303,7 @@ export function App({ agentClient }: AppProps = {}) {
         id: newThreadId,
         title: "隔离任务",
         age: "刚刚",
+        updatedAt: Date.now(),
         status: "active",
         cwd: worktree.cwd,
         branch: worktree.branch,
@@ -1126,11 +1336,13 @@ export function App({ agentClient }: AppProps = {}) {
     }
   }
 
-  function handleProjectAction(action: ProjectAction) {
+  async function handleProjectAction(action: ProjectAction) {
     const apply = (state:WorkspaceState) => action.type === "archive"
       ? deleteProject(state,action.id,waitingThreads) : changeProject(state,action,waitingThreads);
     const next = apply(workspaceState);
-    if (next === workspaceState || (next.activeThreadId !== activeThreadId && !canLeave())) return;
+    if (next === workspaceState) return;
+    const leave = next.activeThreadId !== activeThreadId ? leaveGuard() : undefined;
+    if (leave && !(await leave)) return;
     if (action.type === "archive") {
       clearSessionViews(new Set(projects.find(p=>p.id===action.id)?.threads.map(t=>t.id)));
       const detached = chats.filter(item => item.projectId === action.id);
@@ -1155,10 +1367,12 @@ export function App({ agentClient }: AppProps = {}) {
     setWorkspaceState(apply);
   }
 
-  function handleSelectProject(projectId: string) {
+  async function handleSelectProject(projectId: string) {
     const project = projects.find((item) => item.id === projectId);
     const nextThreadId = project?.lastThreadId ?? project?.threads[0]?.id;
-    if (!project || !nextThreadId || (nextThreadId!==activeThreadId && !canLeave())) return;
+    if (!project || !nextThreadId) return;
+    const leave = nextThreadId!==activeThreadId ? leaveGuard() : undefined;
+    if (leave && !(await leave)) return;
 
     if (project.path) {
       setRunSettings((current) => ({ ...current, cwd: project.path ?? current.cwd }));
@@ -1186,7 +1400,6 @@ export function App({ agentClient }: AppProps = {}) {
           : [project, ...current.projects]
       }));
     }
-    setComposerReferences([]);
     setIsFileEditorOpen(false);
     saveProjectImmediately.current = true;
     configureThread({ projectId: project?.id, runtime: project ? runtime : "sdk" },
@@ -1197,10 +1410,12 @@ export function App({ agentClient }: AppProps = {}) {
     return chooseProjectFolder(false);
   }
 
-  function applyProjectPath(rawPath: string, forChat: boolean) {
+  async function applyProjectPath(rawPath: string, forChat: boolean) {
     const trimmed = rawPath.trim();
     const selected = trimmed.length > 1 ? trimmed.replace(/[\\/]+$/, "") : trimmed;
-    if (!selected || (!forChat && !canLeave())) return;
+    if (!selected) return;
+    const leave = forChat ? undefined : leaveGuard();
+    if (leave && !(await leave)) return;
 
     const currentProjects = workspaceStateRef.current.projects;
     const name = projectNameFromPath(selected);
@@ -1213,7 +1428,7 @@ export function App({ agentClient }: AppProps = {}) {
       if (current.activeThreadId !== activeThreadId || status === "queued" || status === "running") return;
       linkChatProject(existingProject ?? {
         id: projectId, name, path: selected,
-        threads: [{ id: crypto.randomUUID(), title: "新对话", age: "刚刚", status: "idle" }]
+        threads: [{ id: crypto.randomUUID(), title: "新对话", age: "刚刚", updatedAt: Date.now(), status: "idle" }]
       });
       return;
     }
@@ -1227,6 +1442,7 @@ export function App({ agentClient }: AppProps = {}) {
       id: nextThreadId,
       title: "新对话",
       age: "刚刚",
+      updatedAt: Date.now(),
       status: "active"
     };
 
@@ -1348,13 +1564,10 @@ export function App({ agentClient }: AppProps = {}) {
       }
     }
     updateRunStateFor(threadId, (state) => ({
-      ...state,
+      ...(approvalId ? resolveApproval(state, approvalId, behavior === "allow" ? "allowed" : "denied") : state),
       approvalActionPending: false,
       approvalActionError: undefined,
-      approvalActionStalled: undefined,
-      pendingApprovalId: undefined,
-      pendingApprovalMessage: undefined,
-      pendingApprovalToolName: undefined
+      approvalActionStalled: undefined
     }));
   }
 
@@ -1417,7 +1630,7 @@ export function App({ agentClient }: AppProps = {}) {
 
   async function restoreTurn(task:TaskRun) {
     if (Object.values(workspaceState.taskRunsById).some(t=>t.cwd===task.cwd && ["running","queued"].includes(t.status))) return window.alert("该目录仍有运行中或排队中的任务。");
-    if(!task.cwd || !task.checkpoint || !window.confirm("回退本轮文件和暂存区变更？后续改动存在时会拒绝回退。")) return;
+    if(!task.cwd || !task.checkpoint || !(await confirmAction("回退本轮文件和暂存区变更？后续改动存在时会拒绝回退。"))) return;
     try {
       await restoreCheckpoint(task.cwd,task.checkpoint);
       const changedFiles=await loadGitDiffSummary(task.cwd);
@@ -1438,7 +1651,7 @@ export function App({ agentClient }: AppProps = {}) {
     if (activeTaskRun?.checkpoint && canRestoreChanges) return restoreTurn(activeTaskRun);
     const cwd = activeCwd;
     if (!canRestoreChanges || !cwd || runState.changedFiles.length === 0) return;
-    if (!window.confirm(`将恢复 ${runState.changedFiles.length} 个文件到 HEAD，已暂存和未暂存改动都会丢失。是否继续？`)) return;
+    if (!(await confirmAction(`将恢复 ${runState.changedFiles.length} 个文件到 HEAD，已暂存和未暂存改动都会丢失。是否继续？`))) return;
 
     try {
       await restoreGitChanges(cwd, runState.changedFiles);
@@ -1462,7 +1675,7 @@ export function App({ agentClient }: AppProps = {}) {
   async function handleRestoreSingleFile(file: ChangedFile) {
     const cwd = activeCwd;
     if (!canRestoreChanges || !cwd) return;
-    if (!window.confirm(`将恢复 ${file.path} 到 HEAD，该文件的已暂存和未暂存改动都会丢失。是否继续？`)) return;
+    if (!(await confirmAction(`将恢复 ${file.path} 到 HEAD，该文件的已暂存和未暂存改动都会丢失。是否继续？`))) return;
 
     try {
       await restoreGitChanges(cwd, [file]);
@@ -1491,7 +1704,12 @@ export function App({ agentClient }: AppProps = {}) {
     const cwd = activeCwd;
     if (!cwd || busy) return;
     const selectedThreadId = activeThreadId;
-    const nextFiles = await loadGitDiffSummary(cwd);
+    let nextFiles = await loadGitDiffSummary(cwd);
+    if (activeThread.workspaceMode !== "isolated") {
+      // Refreshing must not pull the user's earlier changes back into the card.
+      const listed = new Set(workspaceStateRef.current.runStateByThread[selectedThreadId]?.changedFiles.map(file => file.path));
+      nextFiles = nextFiles.filter(file => listed.has(file.path));
+    }
     const currentSelected = workspaceStateRef.current.runStateByThread[selectedThreadId]?.selectedPatchPath;
     const matched = currentSelected ? nextFiles.find((file) => file.path === currentSelected) : undefined;
     setWorkspaceState((current) => {
@@ -1522,20 +1740,24 @@ export function App({ agentClient }: AppProps = {}) {
   function togglePanel() {
     if (!botPanel) return;
     if (!sidePanel.open) openSidePanel(sidePanel.tab);
-    else if (canLeave()) setSidePanel({...sidePanel,open:false});
+    else whenLeaving(() => setSidePanel({...sidePanel,open:false}));
   }
 
-  function handleToggleFileEditor() {
-    if (!canLeave()) return;
+  async function handleToggleFileEditor() {
+    const leave = leaveGuard();
+    if (leave && !(await leave)) return;
     setSidePanel({...sidePanel,open:false});
     setIsRunDetailsOpen(false);
+    setPreview(undefined);
     setIsFileEditorOpen(!isFileEditorOpen);
   }
 
-  function handleToggleRunDetails() {
-    if (!canLeave()) return;
+  async function handleToggleRunDetails() {
+    const leave = leaveGuard();
+    if (leave && !(await leave)) return;
     setSidePanel({...sidePanel,open:false});
     setIsFileEditorOpen(false);
+    setPreview(undefined);
     setIsRunDetailsOpen(!isRunDetailsOpen);
   }
 
@@ -1568,6 +1790,8 @@ export function App({ agentClient }: AppProps = {}) {
   const lastPrompt = !busy && !waiting && activeTaskRun && runState.transcript.some((message, index) => index > boundaryIndex && message.tone === "user")
     ? createUserMessage(activeTaskRun.prompt) : undefined;
   const welcome = runState.status === "idle" && runState.transcript.length <= 1 && !runState.transcript.some(item => item.tone === "user");
+  if (!dirtyFile) editorCwd.current = activeCwd ?? "";
+
   return (
     <div
       inert={!workspaceReady}
@@ -1575,9 +1799,19 @@ export function App({ agentClient }: AppProps = {}) {
       data-sidebar-toggled={sidebarToggled}
       onKeyDown={event => { if (event.key === "Escape" && window.innerWidth <= 940) setSidebarToggled(false); }}
       data-accent={runSettings.appearance.accentColor}
+      data-color-mode={runSettings.appearance.colorMode}
       data-density={runSettings.appearance.compactMode ? "compact" : "comfortable"}
+      data-text-weight={runSettings.appearance.thinText ? "light" : "regular"}
+      data-font-family={runSettings.appearance.fontFamily}
       data-font-size={runSettings.appearance.fontSize}
       data-theme={runSettings.appearance.theme}
+      style={
+        runSettings.appearance.fontFamily !== "sans" &&
+        runSettings.appearance.fontFamily !== "serif" &&
+        runSettings.appearance.fontFamily !== "mono"
+          ? { fontFamily: `"${runSettings.appearance.fontFamily.replace(/"/g, "")}", "PingFang SC", system-ui, sans-serif` }
+          : undefined
+      }
     >
       {sidebarToggled && <button className="nav-scrim" aria-label="关闭导航" onClick={() => setSidebarToggled(false)} />}
       {workspaceReady && <Workbench query={messageSearch} setQuery={setMessageSearch} tab={tab} setTab={setTab} state={workspaceState} threads={threads}
@@ -1593,8 +1827,9 @@ export function App({ agentClient }: AppProps = {}) {
           jumpTo(thread.id);
         }}
         restore={restoreTurn}
-        fork={(source,index)=>{
-          if(!canLeave()) return;
+        fork={async (source,index)=>{
+          const leave = leaveGuard();
+          if (leave && !(await leave)) return;
           const project=projects.find(p=>p.threads.includes(source)||p.id===source.projectId);
           const transcript=runStateByThread[source.id].transcript.slice(0,index+1);
           const id=crypto.randomUUID();
@@ -1637,7 +1872,7 @@ export function App({ agentClient }: AppProps = {}) {
         memberBots={bots}
         needsYouByBot={needsYouByBot}
         previewByThread={previewByThread}
-        onOpenBot={id=>canLeave() && openBot(id)}
+        onOpenBot={id=>whenLeaving(() => openBot(id))}
         onOpenItems={id=>showBotPanel(id,"items")}
         attentionThreadIds={[...chats.map(item => item.id), ...projects.flatMap(project => project.threads.map(thread => thread.id))].filter(id =>
           waitingThreads.has(id) || runStateByThread[id]?.pendingApprovalId || runStateByThread[id]?.status === "error")}
@@ -1661,10 +1896,12 @@ export function App({ agentClient }: AppProps = {}) {
       />
 
       <div className="chat-layout">
-      <main data-runtime={runtime} data-welcome={welcome} className={`thread-view ${isSettingsOpen ? "with-settings" : ""}`} aria-label="Agent Console">
+      <main data-runtime={runtime} data-welcome={welcome} className={`thread-view ${isSettingsOpen ? "with-settings" : ""}`} aria-label="对话工作区">
         {isSettingsOpen ? (
           <RunSettingsPanel
             bots={bots}
+            client={clientRef.current}
+            cwd={activeCwd}
             settings={runSettings}
             disabled={runState.status === "queued" || runState.status === "running"}
             onClose={() => setIsSettingsOpen(false)}
@@ -1690,12 +1927,12 @@ export function App({ agentClient }: AppProps = {}) {
               onSave={value => configureThread({ team: value }, value.name)} />}
             {!team && <BotPicker {...pickerProps} activeId={activeBot?.id ?? ""}
               disabled={runState.status === "running" || runState.status === "queued"}
-              onSelect={id => chat && !id ? handleNewThread() : canLeave() && (chat ? openBot(id) : bindBot(id))} />}
+              onSelect={id => chat && !id ? handleNewThread() : whenLeaving(() => chat ? openBot(id) : bindBot(id))} />}
             <CommandPalette commands={[
               ...(["任务中心","全文搜索"] as const).map(name=>({label:name,group:"工作台",run:()=>setTab(name)})),
               { label: "上下文", group: "工作台", run: () => setIsContextOpen(true) },
               ...(team || busy ? [] : bots.map(bot => ({
-                label: bot.name, group: "切换 Bot", run: () => canLeave() && (chat ? openBot(bot.id) : bindBot(bot.id))
+                label: bot.name, group: "切换 Bot", run: () => whenLeaving(() => chat ? openBot(bot.id) : bindBot(bot.id))
               }))),
               { label: "新建会话", group: team?.name ?? activeProject.name, run: newSession },
               ...(standalone ? [] : [{ label: "新建隔离任务", group: activeProject.name, run: () => void handleNewIsolatedTask(activeProject.id) }]),
@@ -1742,7 +1979,7 @@ export function App({ agentClient }: AppProps = {}) {
           title={team ? sessionTitle(activeThread) : activeThread.title}
           workspaceName={team?.name ?? activeProject.name}
           status={runState.status}
-          activity={<ActivityMenu key={activeThreadId} popover={!botPanel} open={sidePanel.open} onToggle={togglePanel} needs={!team && activeBot ? needsYouByBot[activeBot.id] : 0} state={runState} progress={progress[activeThreadId]} />}
+          activity={<><ShareChat key={"share-" + activeThreadId} messages={runState.transcript} /><ActivityMenu key={activeThreadId} popover={!botPanel} open={sidePanel.open} onToggle={togglePanel} needs={!team && activeBot ? needsYouByBot[activeBot.id] : 0} state={runState} progress={progress[activeThreadId]} /></>}
           workingDirectory={activeCwd ?? "未关联项目"}
           isFileEditorOpen={isFileEditorOpen}
           isRunDetailsOpen={isRunDetailsOpen}
@@ -1769,7 +2006,7 @@ export function App({ agentClient }: AppProps = {}) {
           }} />}
         <section
           className={team ? "conversation group-chat" : "conversation"}
-          aria-label="Conversation"
+          aria-label="对话内容"
           ref={conversationRef}
           onScroll={handleConversationScroll}
         >
@@ -1788,7 +2025,16 @@ export function App({ agentClient }: AppProps = {}) {
             onPage={first => loadedPages.current.set(activeThreadId, first)}
             focusIndex={jump?.threadId===activeThreadId?jump.index:undefined} messages={runState.transcript} running={busy} collapsible={!!team} botEmoji={botEmoji}
             onEdit={waiting || runState.pendingApprovalId ? undefined : editMessage}
-            onRetry={lastPrompt ? () => handleSubmit(lastPrompt.text, lastPrompt) : undefined} />
+            onRetry={lastPrompt ? () => handleSubmit(lastPrompt.text, lastPrompt) : undefined}
+            onOpenFile={async (ref: FileReference) => {
+              const leave = leaveGuard();
+              if (leave && !(await leave)) return;
+              setIsFileEditorOpen(false);
+              setIsRunDetailsOpen(false);
+              setPreview({ threadId: activeThreadId, fileRef: { ...ref, knownPath: findReadPath(runState.transcript, ref.path, activeCwd) } });
+            }} />
+
+          <TaskChecklist tasks={activityFor(runState, progress[activeThreadId]).tasks} />
 
           {runState.status === "running" && !runState.pendingApprovalId ? (
             <div className="thinking-indicator">
@@ -1808,6 +2054,7 @@ export function App({ agentClient }: AppProps = {}) {
               changedFiles={runState.changedFiles}
               expanded={runState.expandedFiles}
               checkpoint={!!activeTaskRun?.checkpoint}
+              cumulative={activeThread.workspaceMode === "isolated"}
               revertDisabled={!canRestoreChanges}
               selectedPatch={runState.selectedPatch}
               selectedPatchError={runState.selectedPatchError}
@@ -1869,9 +2116,15 @@ export function App({ agentClient }: AppProps = {}) {
 
         {isFileEditorOpen && !standalone ? (
           <FileEditorPanel
-            cwd={activeCwd ?? ""}
-            onClose={() => setIsFileEditorOpen(false)}
+            key={`${editorCwd.current}:${editorEpoch}`}
+            cwd={editorCwd.current}
+            onDirtyChange={setDirtyFile}
+            onClose={() => whenLeaving(() => setIsFileEditorOpen(false))}
           />
+        ) : null}
+
+        {preview?.threadId === activeThreadId ? (
+          <FilePreviewPanel cwd={activeCwd ?? ""} fileRef={preview.fileRef} onClose={() => setPreview(undefined)} />
         ) : null}
 
         {isRunDetailsOpen ? (
@@ -1916,6 +2169,8 @@ export function App({ agentClient }: AppProps = {}) {
                 pending={runState.approvalActionPending}
                 stalled={runState.approvalActionStalled}
                 toolName={runState.pendingApprovalToolName}
+                input={runState.pendingApprovalInput}
+                details={runState.pendingApprovalDetails}
                 onAllow={() => { void handleApprovalDecision("allow"); }}
                 onDeny={() => { void handleApprovalDecision("deny"); }}
               />
@@ -1961,7 +2216,7 @@ export function App({ agentClient }: AppProps = {}) {
                 ) : (
                   <>
                     <span title={item.prompt}>待发送 {i+1} · {displayTextFromPrompt(item.prompt)}</span>
-                    {canSteer && <button type="button" onClick={()=>{
+                    {canSteer && !(chatOnlyComposer && splitPromptContext(item.prompt).references.some(isPastedImage)) && <button type="button" onClick={()=>{
                       const submittedThreadId = activeThreadId;
                       changeQueue(items=>items.filter((_,k)=>k!==i), submittedThreadId);
                       void clientRef.current.sendPromptToThread?.(submittedThreadId, item.prompt).then(sentId => {
@@ -1988,6 +2243,12 @@ export function App({ agentClient }: AppProps = {}) {
             {!busy && !waiting && <button type="button" disabled={outbox[0].cwd!==activeCwd} onClick={()=>setWorkspaceState(s=>advance(s,waitingThreads,activeThreadId))}>{outbox[0].cwd!==activeCwd?"请恢复原项目后继续":"继续队列"}</button>}
           </div>}
           <Composer queueEnabled steerEnabled={canSteer} key={activeThreadId}
+            skillContext={isTauriRuntime() && !team && !standalone && !activeBot?.noTools && !activeThread.comparison &&
+              botRuntime(activeBot, runtime) === "sdk" ? {
+                client: clientRef.current, settings: runSettings, cwd: activeCwd,
+                bot: activeBot?.home ? { id: activeBot.id, name: activeBot.name, home: activeBot.home } : undefined,
+                personalPlugin: !!(selectedProfile.apiKey.trim() || selectedProfile.baseUrl.trim())
+              } : undefined}
             members={team && bots.filter(b => team.memberIds.includes(b.id)).map(({id,name,emoji}) => ({id,name,emoji,lead:id === team.coordinatorId}))}
             contextButton={<ContextIndicator key={activeThreadId} thread={activeThread} run={runState}
               busy={busy||waiting||emptyWorkspace} open={isContextOpen} onOpenChange={setIsContextOpen}
@@ -2018,11 +2279,12 @@ export function App({ agentClient }: AppProps = {}) {
               </span>
             )}
             permissionMode={runSettings.permissionMode}
+            livePermission={canSwitchPermission}
             onChange={setComposerValue}
             onAddContext={handleAddContext}
             onRemoveContext={handleRemoveContext}
             onOpenModelSwitch={() => setIsModelSwitchOpen(true)}
-            onPermissionModeChange={(permissionMode) => setRunSettings((current) => ({ ...current, permissionMode }))}
+            onPermissionModeChange={(permissionMode) => { void changePermissionMode(permissionMode); }}
             onSubmit={submitComposer}
           />
         </div>
@@ -2030,12 +2292,12 @@ export function App({ agentClient }: AppProps = {}) {
       </main>
       {botPanel && sidePanel.open && !emptyWorkspace && <SidePanel key={activeThreadId+":"+activeBot?.id}
         state={runState} progress={progress[activeThreadId]} bot={team ? undefined : activeBot}
-        bots={bots} settings={runSettings} items={activeBot ? botItems[activeBot.id] ?? [] : []}
+        bots={bots} settings={runSettings} client={clientRef.current} items={activeBot ? botItems[activeBot.id] ?? [] : []}
         tab={sidePanel.tab} onClose={togglePanel} onTab={tab=>{
           if(tab===sidePanel.tab) return true;
-          if(!canLeave()) return false;
-          openSidePanel(tab);
-          return true;
+          const leave = leaveGuard();
+          if (!leave) { openSidePanel(tab); return true; }
+          return leave.then(ok => { if (ok) openSidePanel(tab); return ok; });
         }}
         disabled={busy || waiting} onDirty={setDirtySettings}
         onMemoryChange={()=>void syncBots().catch(()=>undefined)}

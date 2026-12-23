@@ -3,38 +3,65 @@ type QueuedTask<T> = {
   resolve: () => void;
 };
 
-export function createTaskQueue<T>(run: (item: T) => Promise<void>) {
-  const pending: QueuedTask<T>[] = [];
-  let active = false;
+type Lane<T> = {
+  pending: QueuedTask<T>[];
+  active: boolean;
+};
 
-  async function processNext(): Promise<void> {
-    if (active) return;
-    const task = pending.shift();
-    if (!task) return;
+export function createTaskQueue<T>(run: (item: T) => Promise<void>, keyFor: (item: T) => string = () => "") {
+  const lanes = new Map<string, Lane<T>>();
 
-    active = true;
+  function getLane(key: string): Lane<T> {
+    let lane = lanes.get(key);
+    if (!lane) {
+      lane = { pending: [], active: false };
+      lanes.set(key, lane);
+    }
+    return lane;
+  }
+
+  async function processNext(key: string): Promise<void> {
+    const lane = lanes.get(key);
+    if (!lane || lane.active) return;
+    const task = lane.pending.shift();
+    if (!task) {
+      lanes.delete(key);
+      return;
+    }
+
+    lane.active = true;
     try {
       await run(task.item);
     } finally {
       task.resolve();
-      active = false;
-      void processNext();
+      lane.active = false;
+      if (lane.pending.length) {
+        void processNext(key);
+      } else {
+        lanes.delete(key);
+      }
     }
   }
 
   return {
     enqueue(item: T): Promise<void> {
+      const key = keyFor(item);
+      const lane = getLane(key);
       return new Promise((resolve) => {
-        pending.push({ item, resolve });
-        void processNext();
+        lane.pending.push({ item, resolve });
+        void processNext(key);
       });
     },
     cancel(item: T): boolean {
-      const index = pending.findIndex((task) => task.item === item);
-      if (index < 0) return false;
-      const [task] = pending.splice(index, 1);
-      task.resolve();
-      return true;
+      for (const [key, lane] of lanes) {
+        const index = lane.pending.findIndex((task) => task.item === item);
+        if (index < 0) continue;
+        const [task] = lane.pending.splice(index, 1);
+        task.resolve();
+        if (!lane.active && !lane.pending.length) lanes.delete(key);
+        return true;
+      }
+      return false;
     }
   };
 }

@@ -67,7 +67,7 @@ export function changeProject(state: WorkspaceState, action: ProjectAction, wait
         patch = { archived: false };
         activeThreadId = existingThread.id;
       } else {
-        const fresh: ThreadItem = { id: `thread-local-${Date.now()}`, title: "新对话", age: "刚刚", status: "active" };
+        const fresh: ThreadItem = { id: `thread-local-${Date.now()}`, title: "新对话", age: "刚刚", updatedAt: Date.now(), status: "active" };
         patch = { archived: false, threads: [fresh], lastThreadId: fresh.id };
         activeThreadId = fresh.id;
       }

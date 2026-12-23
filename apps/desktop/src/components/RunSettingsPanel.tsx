@@ -1,11 +1,14 @@
 import { ModelReliability } from "./ModelReliability";
 import { AgentsSettings } from "./settings/AgentsSettings";
+import type { AgentClient } from "../services/agentClient";
+import { SkillsSettings } from "./settings/SkillsSettings";
 import { TeamSettings } from "./settings/TeamSettings";
 import { ShortcutSettings } from "./settings/ShortcutSettings";
 import type { Bot } from "../utils/bots";
 import type { SettingsPage } from "./settings/shared";
-import { FileIcon, FolderIcon, FileDiffIcon, SearchIcon } from "./Icons";
-import { Fragment, useState } from "react";
+import { FileIcon, FolderIcon, SearchIcon, PaletteIcon, PlugIcon, BotIcon, UsersIcon, KeyboardIcon, WrenchIcon, ClockIcon, WalletIcon, BugIcon } from "./Icons";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { confirmAction } from "../utils/confirm";
 import type { ModelProfile, RunSettings, RunSettingsUpdater } from "../types/app";
 import type { DialogState, McpDraft, McpEditorState, ProfileDraft } from "./settings/shared";
 import {
@@ -28,23 +31,26 @@ import { ModelCombobox } from "./ModelCombobox";
 import { fetchModelList } from "../services/modelList";
 import { formatMcpCommand, parseMcpCommandLine } from "../utils/mcp";
 
-import { ActivityIcon, GearIcon, ShieldIcon, SparkleIcon, XIcon } from "./Icons";
+import { ActivityIcon, GearIcon, SparkleIcon, XIcon } from "./Icons";
 import "./settings/settingsLayout.css";
 
-const pageIcons = { models: SparkleIcon, appearance: GearIcon, run: ActivityIcon, mcp: ShieldIcon,
-  agents: ActivityIcon, team: SparkleIcon, shortcuts: GearIcon, tools: GearIcon,
-  session: ShieldIcon, budget: ActivityIcon, skills: FileIcon, plugins: FolderIcon,
-  debug: FileDiffIcon, advanced: GearIcon };
+export const pageIcons = { models: SparkleIcon, appearance: PaletteIcon, run: ActivityIcon, mcp: PlugIcon,
+  agents: BotIcon, team: UsersIcon, shortcuts: KeyboardIcon, tools: WrenchIcon,
+  session: ClockIcon, budget: WalletIcon, skills: FileIcon, plugins: FolderIcon,
+  debug: BugIcon, advanced: GearIcon };
 
 type RunSettingsPanelProps = {
   bots: Bot[];
+  client: AgentClient;
+  /** Project directory of the current conversation. */
+  cwd?: string;
   settings: RunSettings;
   disabled?: boolean;
   onClose?: () => void;
   onChange: (updater: RunSettingsUpdater) => void;
 };
 
-export function RunSettingsPanel({ bots, settings, disabled = false, onClose, onChange }: RunSettingsPanelProps) {
+export function RunSettingsPanel({ bots, client, cwd, settings, disabled = false, onClose, onChange }: RunSettingsPanelProps) {
   const [activePage, setActivePage] = useState<SettingsPage>("models");
   const [query, setQuery] = useState("");
   const matches = pages.filter(page => query.toLowerCase().trim().split(/\s+/).every(word =>
@@ -54,6 +60,51 @@ export function RunSettingsPanel({ bots, settings, disabled = false, onClose, on
   const [showKey, setShowKey] = useState(false);
   const [mcpDraft, setMcpDraft] = useState<McpDraft>(emptyMcpDraft);
   const [mcpEditor, setMcpEditor] = useState<McpEditorState>({ mode: "create" });
+
+  const [teamDirty, setTeamDirty] = useState(false);
+
+  /** Runs `then` right away, or after the user agrees to drop unsaved team defaults. */
+  function leaveTeam(then: () => void) {
+    if (!teamDirty) return then();
+    void confirmAction("群聊默认设置尚未保存，放弃修改吗？").then((ok) => {
+      if (!ok) return;
+      setTeamDirty(false);
+      then();
+    });
+  }
+
+  const openPage = (page: SettingsPage) => {
+    if (page !== activePage) leaveTeam(() => setActivePage(page));
+  };
+  const close = () => leaveTeam(() => onClose?.());
+
+  const onEscapeKey = useRef<() => void>(() => {});
+  onEscapeKey.current = () => (dialog ? closeDialog() : close());
+  useEffect(() => {
+    const handle = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      onEscapeKey.current();
+    };
+    window.addEventListener("keydown", handle);
+    return () => window.removeEventListener("keydown", handle);
+  }, []);
+
+  function removeProfile(profileId: string) {
+    const profile = settings.modelProfiles.find((item) => item.id === profileId);
+    if (!profile) return;
+    void confirmAction(`删除模型配置「${profileLabel(profile)}」？保存的密钥会一起删除。`).then((ok) => {
+      if (ok) onChange((current) => deleteProfile(current, profileId));
+    });
+  }
+
+  function copyProfile(profileId: string) {
+    const newId = `profile-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const copy = duplicateProfile(settings, profileId, newId).modelProfiles.find((item) => item.id === newId);
+    if (!copy) return;
+    onChange((current) => duplicateProfile(current, profileId, newId));
+    openEditDialog(copy);
+  }
 
   const [modelOptions, setModelOptions] = useState<string[]>([]);
   const [modelFetch, setModelFetch] = useState<{ busy: boolean; message?: string }>({ busy: false });
@@ -179,11 +230,17 @@ export function RunSettingsPanel({ bots, settings, disabled = false, onClose, on
   }
 
   function deleteMcpServer(serverId: string) {
-    onChange((current) => ({ ...current, mcpServers: current.mcpServers.filter((server) => server.id !== serverId) }));
+    const server = settings.mcpServers.find((item) => item.id === serverId);
+    if (!server) return;
+    void confirmAction(`删除 MCP Server「${server.name}」？保存的密钥会一起删除。`).then((ok) => {
+      if (!ok) return;
+      onChange((current) => ({ ...current, mcpServers: current.mcpServers.filter((item) => item.id !== serverId) }));
+      if (mcpEditor.mode === "edit" && mcpEditor.serverId === serverId) startCreateMcpServer();
+    });
   }
 
   return (
-    <div className="settings-center-backdrop" role="presentation" onMouseDown={onClose}>
+    <div className="settings-center-backdrop" role="presentation" onMouseDown={close}>
       <section
         aria-label="设置中心"
         className="settings-center"
@@ -192,7 +249,7 @@ export function RunSettingsPanel({ bots, settings, disabled = false, onClose, on
       >
         <aside className="settings-center-nav">
           <header>
-            <span>AgentMatrix</span>
+            <span>Botyard</span>
             <strong>设置中心</strong>
           </header>
           <label className="setting-search"><SearchIcon size={15} />
@@ -200,7 +257,7 @@ export function RunSettingsPanel({ bots, settings, disabled = false, onClose, on
               onChange={event => setQuery(event.target.value)}
               onKeyDown={event => {
                 if (event.nativeEvent.isComposing) return;
-                if (event.key === "Enter" && matches[0]) setActivePage(matches[0].id);
+                if (event.key === "Enter" && matches[0]) openPage(matches[0].id);
                 if (event.key === "Escape") { event.stopPropagation(); setQuery(""); }
               }} />
           </label>
@@ -218,7 +275,7 @@ export function RunSettingsPanel({ bots, settings, disabled = false, onClose, on
                   key={page.id}
                   role="tab"
                   type="button"
-                  onClick={() => setActivePage(page.id)}
+                  onClick={() => openPage(page.id)}
                 >
                   <PageIcon size={16} aria-hidden="true" />
                   <strong>{page.label}</strong>
@@ -237,7 +294,7 @@ export function RunSettingsPanel({ bots, settings, disabled = false, onClose, on
               <h2>{pages.find((page) => page.id === activePage)?.label}</h2>
             </div>
             {onClose ? (
-              <button type="button" aria-label="关闭运行设置" onClick={onClose}><XIcon size={16} /></button>
+              <button type="button" aria-label="关闭运行设置" onClick={close}><XIcon size={16} /></button>
             ) : null}
           </header>
 
@@ -246,8 +303,8 @@ export function RunSettingsPanel({ bots, settings, disabled = false, onClose, on
               disabled={disabled}
               settings={settings}
               onAdd={openAddDialog}
-              onDelete={(id) => onChange((current) => deleteProfile(current, id))}
-              onDuplicate={(id) => onChange((current) => duplicateProfile(current, id))}
+              onDelete={removeProfile}
+              onDuplicate={copyProfile}
               onEdit={openEditDialog}
               onSelect={(id) => onChange((current) => selectProfile(current, id))}
             />
@@ -257,10 +314,11 @@ export function RunSettingsPanel({ bots, settings, disabled = false, onClose, on
             <AppearanceSettings settings={settings} onChange={updateAppearance} />
           ) : null}
 
-          {activePage === "agents" && <AgentsSettings settings={settings} onModels={() => { setQuery(""); setActivePage("models"); }} />}
+          {activePage === "agents" && <AgentsSettings settings={settings} onModels={() => { setQuery(""); openPage("models"); }} />}
           {activePage === "shortcuts" && <ShortcutSettings />}
-          {activePage === "team" && <TeamSettings bots={bots} />}
-          {["run", "tools", "session", "budget", "skills", "plugins", "debug", "advanced"].includes(activePage) ? (
+          {activePage === "skills" && <SkillsSettings bots={bots} client={client} cwd={cwd} settings={settings} disabled={disabled} onUpdate={updateRunField} />}
+          {activePage === "team" && <TeamSettings bots={bots} onDirtyChange={setTeamDirty} />}
+          {["run", "tools", "session", "budget", "plugins", "debug", "advanced"].includes(activePage) ? (
             <RunSettingsView page={activePage} disabled={disabled} settings={settings} onUpdate={updateRunField} />
           ) : null}
 

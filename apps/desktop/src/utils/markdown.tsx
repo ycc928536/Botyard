@@ -1,5 +1,10 @@
 import type { ReactNode } from "react";
-import { isSafeExternalUrl, openExternal } from "./openExternal";
+import { FileTypeIcon } from "../components/FileTypeIcon";
+import { ImageIcon } from "../components/Icons";
+import type { FileReference } from "./openEditor";
+import { isSafeExternalUrl } from "./openExternal";
+import { ExternalLink } from "../components/ExternalLink";
+import { fileNameFromPath } from "./misc";
 
 export type MarkdownListItem = {
   text: string;
@@ -13,11 +18,11 @@ export type MarkdownListBlock = { type: "list"; items: MarkdownListItem[]; order
 export type MarkdownBlock =
   | { type: "paragraph"; text: string }
   | { type: "heading"; level: 1 | 2 | 3 | 4; text: string }
-  | { type: "code"; text: string; lang?: string }
+  | { type: "code"; text: string; lang?: string; closed: boolean }
   | MarkdownListBlock
   | { type: "quote"; blocks: MarkdownBlock[] }
   | { type: "rule" }
-  | { type: "table"; headers: string[]; rows: string[][] };
+  | { type: "table"; headers: string[]; rows: string[][]; align: Array<"left" | "center" | "right" | undefined> };
 
 const LIST_ITEM = /^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$/;
 const HEADING = /^(#{1,6})\s+(.+?)\s*#*\s*$/;
@@ -109,8 +114,11 @@ export function parseMarkdownBlocks(text: string): MarkdownBlock[] {
         codeLines.push(lines[index]);
         index += 1;
       }
-      if (index < lines.length) index += 1;
-      blocks.push(lang ? { type: "code", text: codeLines.join("\n"), lang } : { type: "code", text: codeLines.join("\n") });
+      const closed = index < lines.length;
+      if (closed) index += 1;
+      blocks.push(lang
+        ? { type: "code", text: codeLines.join("\n"), lang, closed }
+        : { type: "code", text: codeLines.join("\n"), closed });
       continue;
     }
 
@@ -124,13 +132,14 @@ export function parseMarkdownBlocks(text: string): MarkdownBlock[] {
 
     if (isTableStart(lines, index)) {
       const headers = parseTableRow(lines[index]);
+      const align = parseTableAlign(lines[index + 1]);
       index += 2;
       const rows: string[][] = [];
       while (index < lines.length && isTableRow(lines[index])) {
         rows.push(parseTableRow(lines[index]));
         index += 1;
       }
-      blocks.push({ type: "table", headers, rows });
+      blocks.push({ type: "table", headers, rows, align });
       continue;
     }
 
@@ -169,61 +178,144 @@ export function parseMarkdownBlocks(text: string): MarkdownBlock[] {
   return blocks.length > 0 ? blocks : [{ type: "paragraph", text }];
 }
 
-// Order matters: code spans first (their content is literal), then links, then emphasis.
+const CODE_FILE_EXT = "(?:tsx?|jsx?|mjs|cjs|mts|cts|rs|java|kt|kts|py|go|rb|php|cs|cpp|cc|cxx|c|h|hpp|swift|scala|vue|svelte|css|scss|less|sass|html?|xml|json|ya?ml|toml|sql|sh|bash|zsh|md|mdx|graphql|gql|proto|gradle|properties|conf|ini|env|lock)";
+
+const FILE_REF_EXACT = new RegExp(
+  `^(?:file:\\/\\/)?((?:[A-Za-z]:)?[\\w./@\\-]+\\.${CODE_FILE_EXT})(?::(\\d+)(?::(\\d+))?(?:[-–~]L?\\d+(?::\\d+)?)?|#L(\\d+)(?:[-–~]L?\\d+)?)?$`,
+  "i"
+);
+
+/**
+ * Parses a local file reference such as `SourceOnlyMapping.tsx:337`,
+ * `tableMapping/index.tsx:156:4`, `src/App.tsx#L42`, or `file:///path/to/App.tsx#L10-L20`.
+ * When `requireLineOrSlash` is true, bare filenames without a path separator or line number
+ * (like `index.tsx`) are ignored so plain mentions stay regular code/text.
+ */
+export function parseFileReference(raw: string, requireLineOrSlash = false): FileReference | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /^(https?:|mailto:|javascript:|data:)/i.test(trimmed)) return null;
+  const match = FILE_REF_EXACT.exec(trimmed);
+  if (!match) return null;
+  const path = match[1];
+  const lineRaw = match[2] ?? match[4];
+  const colRaw = match[3];
+  const line = lineRaw ? Number.parseInt(lineRaw, 10) : undefined;
+  const column = colRaw ? Number.parseInt(colRaw, 10) : undefined;
+  if (requireLineOrSlash && line === undefined && !path.includes("/")) return null;
+  return {
+    path,
+    ...(line && line > 0 ? { line } : {}),
+    ...(column && column > 0 ? { column } : {})
+  };
+}
+
+// Order matters: images before links (so the leading "!" is consumed), code spans are literal, then emphasis, then bare URLs and file refs.
 const INLINE = new RegExp([
-  "(`+)([\\s\\S]+?)\\1(?!`)",                         // 1,2 code
-  "\\[([^\\]]+)\\]\\(\\s*<?([^)\\s>]+)>?(?:\\s+\"[^\"]*\")?\\s*\\)", // 3,4 link
-  "\\*\\*(?=\\S)([\\s\\S]+?)\\*\\*",                 // 5 bold
-  "(?<![\\w])__(?=\\S)([\\s\\S]+?)__(?![\\w])",       // 6 bold
-  "~~(?=\\S)([\\s\\S]+?)~~",                          // 7 strike
-  "(?<![*\\w])\\*(?=[^\\s*])([^*]+?)\\*(?![*\\w])",  // 8 italic
-  "(?<![\\w])_(?=[^\\s_])([^_]+?)_(?![\\w])",         // 9 italic
-  "(https?:\\/\\/[\\x21-\\x7e]+)"                      // 10 bare URL
-].join("|"), "g");
+  "!\\[([^\\]]*)\\]\\(\\s*<?([^)\\s>]+)>?(?:\\s+\"[^\"]*\")?\\s*\\)",          // 1,2 image
+  "(`+)([\\s\\S]+?)\\3(?!`)",                                                    // 3,4 code
+  "\\[([^\\]]+)\\]\\(\\s*<?([^)\\s>]+)>?(?:\\s+\"[^\"]*\")?\\s*\\)",            // 5,6 link
+  "\\*\\*(?=\\S)([\\s\\S]+?)\\*\\*",                                            // 7 bold
+  "(?<![\\w])__(?=\\S)([\\s\\S]+?)__(?![\\w])",                                 // 8 bold
+  "~~(?=\\S)([\\s\\S]+?)~~",                                                    // 9 strike
+  "(?<![*\\w])\\*(?=[^\\s*])([^*]+?)\\*(?![*\\w])",                             // 10 italic
+  "(?<![\\w])_(?=[^\\s_])([^_]+?)_(?![\\w])",                                   // 11 italic
+  "(https?:\\/\\/[\\x21-\\x7e]+)",                                              // 12 bare URL
+  `(?<![\\w/\\\\:@])((?:[\\w.\\-]+\\/)*[\\w.\\-]+\\.${CODE_FILE_EXT}:\\d+(?::\\d+)?(?:[-–~]L?\\d+(?::\\d+)?)?)` // 13 bare file:line(-end)
+].join("|"), "gi");
 
 const TRAILING_PUNCTUATION = /[.,;:!?)\]"'`<>]+$/;
 
-function ExternalLink({ href, children }: { href: string; children: ReactNode }) {
+function ImageRefLink({ alt, src }: { alt: string; src: string }) {
+  const label = alt || fileNameFromPath(src);
   return (
-    <a href={href} title={href} target="_blank" rel="noopener noreferrer"
-      onClick={(event) => {
-        event.preventDefault();
-        void openExternal(href);
-      }}>
-      {children}
-    </a>
+    <ExternalLink className="markdown-image-link" href={src} title={src} aria-label={`图片：${label}`}>
+      <ImageIcon size={14} aria-hidden="true" />
+      <span>{label}</span>
+    </ExternalLink>
   );
 }
 
-export function renderInlineMarkdown(text: string, keyPrefix = ""): ReactNode[] {
+function FileRefLink({
+  fileRef,
+  onOpenFile,
+  children
+}: {
+  fileRef: FileReference;
+  onOpenFile?: (ref: FileReference) => void;
+  children: ReactNode;
+}) {
+  const location = fileRef.line
+    ? `${fileRef.path}:${fileRef.line}${fileRef.column ? `:${fileRef.column}` : ""}`
+    : fileRef.path;
+  return (
+    <button
+      type="button"
+      className="file-ref-link"
+      title={`${location} · 点击预览`}
+      onClick={(event) => {
+        event.preventDefault();
+        onOpenFile?.(fileRef);
+      }}
+    >
+      <FileTypeIcon path={fileRef.path} />
+      <span className="file-ref-label">{children}</span>
+    </button>
+  );
+}
+
+export function renderInlineMarkdown(
+  text: string,
+  keyPrefix = "",
+  onOpenFile?: (ref: FileReference) => void
+): ReactNode[] {
   const parts: ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
-  const pattern = new RegExp(INLINE.source, "g");
+  const pattern = new RegExp(INLINE.source, "gi");
 
   while ((match = pattern.exec(text)) !== null) {
     let token = match[0];
     const key = `${keyPrefix}${match.index}`;
     let node: ReactNode;
 
-    if (match[2] !== undefined) {
-      node = <code key={key}>{match[2].replace(/^ (.+) $/, "$1")}</code>;
-    } else if (match[3] !== undefined) {
-      const href = match[4];
-      const label = renderInlineMarkdown(match[3], `${key}-`);
-      node = isSafeExternalUrl(href) ? <ExternalLink key={key} href={href}>{label}</ExternalLink> : <span key={key}>{label}</span>;
-    } else if (match[5] !== undefined || match[6] !== undefined) {
-      node = <strong key={key}>{renderInlineMarkdown(match[5] ?? match[6], `${key}-`)}</strong>;
-    } else if (match[7] !== undefined) {
-      node = <del key={key}>{renderInlineMarkdown(match[7], `${key}-`)}</del>;
-    } else if (match[8] !== undefined || match[9] !== undefined) {
-      node = <em key={key}>{renderInlineMarkdown(match[8] ?? match[9], `${key}-`)}</em>;
-    } else {
+    if (match[1] !== undefined) {
+      const src = match[2];
+      node = isSafeExternalUrl(src) ? <ImageRefLink key={key} alt={match[1]} src={src} /> : (match[1] || src);
+    } else if (match[4] !== undefined) {
+      const codeText = match[4].replace(/^ (.+) $/, "$1");
+      const fileRef = parseFileReference(codeText, true);
+      node = fileRef
+        ? <FileRefLink key={key} fileRef={fileRef} onOpenFile={onOpenFile}>{codeText}</FileRefLink>
+        : <code key={key}>{codeText}</code>;
+    } else if (match[5] !== undefined) {
+      const href = match[6];
+      const fileRef = !isSafeExternalUrl(href) ? parseFileReference(href) : null;
+      if (fileRef) {
+        node = <FileRefLink key={key} fileRef={fileRef} onOpenFile={onOpenFile}>{match[5]}</FileRefLink>;
+      } else {
+        const label = renderInlineMarkdown(match[5], `${key}-`, onOpenFile);
+        node = isSafeExternalUrl(href)
+          ? <ExternalLink key={key} href={href}>{label}</ExternalLink>
+          : <span key={key}>{label}</span>;
+      }
+    } else if (match[7] !== undefined || match[8] !== undefined) {
+      node = <strong key={key}>{renderInlineMarkdown(match[7] ?? match[8], `${key}-`, onOpenFile)}</strong>;
+    } else if (match[9] !== undefined) {
+      node = <del key={key}>{renderInlineMarkdown(match[9], `${key}-`, onOpenFile)}</del>;
+    } else if (match[10] !== undefined || match[11] !== undefined) {
+      node = <em key={key}>{renderInlineMarkdown(match[10] ?? match[11], `${key}-`, onOpenFile)}</em>;
+    } else if (match[12] !== undefined) {
       // Bare URL: sentence punctuation after it is not part of the link.
       const url = token.replace(TRAILING_PUNCTUATION, "");
       token = url;
       pattern.lastIndex = match.index + url.length;
       node = <ExternalLink key={key} href={url}>{url}</ExternalLink>;
+    } else {
+      const bareFile = match[13];
+      const fileRef = parseFileReference(bareFile);
+      node = fileRef
+        ? <FileRefLink key={key} fileRef={fileRef} onOpenFile={onOpenFile}>{bareFile}</FileRefLink>
+        : bareFile;
     }
 
     if (match.index > lastIndex) parts.push(text.slice(lastIndex, match.index));
@@ -269,4 +361,15 @@ function isTableRow(line: string): boolean {
 
 function parseTableRow(line: string): string[] {
   return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+}
+
+function parseTableAlign(separatorLine: string): Array<"left" | "center" | "right" | undefined> {
+  return parseTableRow(separatorLine).map((cell) => {
+    const left = cell.startsWith(":");
+    const right = cell.endsWith(":");
+    if (left && right) return "center";
+    if (left) return "left";
+    if (right) return "right";
+    return undefined;
+  });
 }

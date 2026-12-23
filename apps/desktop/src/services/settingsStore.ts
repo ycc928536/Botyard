@@ -37,6 +37,9 @@ function isSecretMcpEnv(key: string, value: string): boolean {
   return isSecretKeyName(key) || isSecretValue(value);
 }
 
+// 旧版本存过、现在已删除的设置：加载时丢弃，不再回写。
+const REMOVED_SETTINGS = ["promptSuggestions", "includeHookEvents", "enableFileCheckpointing", "permissionPromptToolName", "outputFormat", "resumeSessionAt"];
+
 export function normalizeRunSettings(parsed: Partial<RunSettings>, defaults: RunSettings): RunSettings {
   const modelProfiles = Array.isArray(parsed.modelProfiles) && parsed.modelProfiles.length > 0
     ? parsed.modelProfiles.map((profile): ModelProfile => ({
@@ -64,9 +67,12 @@ export function normalizeRunSettings(parsed: Partial<RunSettings>, defaults: Run
     }))
     : defaults.mcpServers;
 
+  const kept: Record<string, unknown> = { ...parsed };
+  for (const key of REMOVED_SETTINGS) delete kept[key];
+
   return {
     ...defaults,
-    ...parsed,
+    ...(kept as Partial<RunSettings>),
     activeModelProfileId,
     modelProfiles,
     appearance,
@@ -86,9 +92,7 @@ export function normalizeRunSettings(parsed: Partial<RunSettings>, defaults: Run
     agentProgressSummaries: booleanSetting(parsed.agentProgressSummaries, defaults.agentProgressSummaries),
     continueSession: booleanSetting(parsed.continueSession, defaults.continueSession),
     forkSession: booleanSetting(parsed.forkSession, defaults.forkSession),
-    resumeSessionAt: stringSetting(parsed.resumeSessionAt, defaults.resumeSessionAt),
     persistSession: booleanSetting(parsed.persistSession, defaults.persistSession),
-    enableFileCheckpointing: booleanSetting(parsed.enableFileCheckpointing, defaults.enableFileCheckpointing),
     sandbox: stringSetting(parsed.sandbox, defaults.sandbox),
     thinking: stringSetting(parsed.thinking, defaults.thinking),
     effort: stringSetting(parsed.effort, defaults.effort),
@@ -96,12 +100,10 @@ export function normalizeRunSettings(parsed: Partial<RunSettings>, defaults: Run
     maxBudgetUsd: stringSetting(parsed.maxBudgetUsd, defaults.maxBudgetUsd),
     taskBudgetTotal: stringSetting(parsed.taskBudgetTotal, defaults.taskBudgetTotal),
     plugins: stringSetting(parsed.plugins, defaults.plugins),
-    skills: stringSetting(parsed.skills, defaults.skills),
+    ...normalizeSkills(parsed, defaults),
     settingsJson: stringSetting(parsed.settingsJson, defaults.settingsJson),
     managedSettingsJson: stringSetting(parsed.managedSettingsJson, defaults.managedSettingsJson),
     settingSources: stringSetting(parsed.settingSources, defaults.settingSources),
-    promptSuggestions: booleanSetting(parsed.promptSuggestions, defaults.promptSuggestions),
-    includeHookEvents: booleanSetting(parsed.includeHookEvents, defaults.includeHookEvents),
     debug: booleanSetting(parsed.debug, defaults.debug),
     debugFile: stringSetting(parsed.debugFile, defaults.debugFile),
     extraArgs: stringSetting(parsed.extraArgs, defaults.extraArgs),
@@ -109,21 +111,25 @@ export function normalizeRunSettings(parsed: Partial<RunSettings>, defaults: Run
     pathToClaudeCodeExecutable: stringSetting(parsed.pathToClaudeCodeExecutable, defaults.pathToClaudeCodeExecutable),
     executable: stringSetting(parsed.executable, defaults.executable),
     executableArgs: stringSetting(parsed.executableArgs, defaults.executableArgs),
-    outputFormat: stringSetting(parsed.outputFormat, defaults.outputFormat),
     toolConfig: stringSetting(parsed.toolConfig, defaults.toolConfig),
-    permissionPromptToolName: stringSetting(parsed.permissionPromptToolName, defaults.permissionPromptToolName),
     planModeInstructions: stringSetting(parsed.planModeInstructions, defaults.planModeInstructions),
     sdkOptionsJson: stringSetting(parsed.sdkOptionsJson, defaults.sdkOptionsJson)
   };
 }
 
+// 旧数据只有 skills 文本："" / "all" / 列表；新数据把模式和列表分开存。
+function normalizeSkills(parsed: Partial<RunSettings>, defaults: RunSettings): Pick<RunSettings, "skillsMode" | "skills"> {
+  const skills = stringSetting(parsed.skills, defaults.skills);
+  const mode = parsed.skillsMode;
+  if (mode === "default" || mode === "all" || mode === "list" || mode === "off") return { skillsMode: mode, skills };
+  if (parsed.skills === undefined) return { skillsMode: defaults.skillsMode, skills };
+  if (skills.trim() === "all") return { skillsMode: "all", skills: "" };
+  return { skillsMode: skills.trim() ? "list" : "default", skills };
+}
+
 function normalizeMaxTurns(value: unknown, fallback: number): number {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return fallback;
+  const parsed = typeof value === "string" && value.trim() ? Number(value) : value;
+  return typeof parsed === "number" && Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
 function stringSetting(value: unknown, fallback: string): string {
@@ -135,27 +141,42 @@ function booleanSetting(value: unknown, fallback: boolean): boolean {
 }
 
 function normalizeAppearanceSettings(value: Partial<AppearanceSettings> | undefined, defaults: AppearanceSettings): AppearanceSettings {
+  const rawTheme = value?.theme as string | undefined;
+  const theme = normalizeTheme(rawTheme, defaults.theme);
+  const colorMode = normalizeColorMode(value?.colorMode, rawTheme, defaults.colorMode);
   return {
-    theme: isTheme(value?.theme) ? value.theme : defaults.theme,
-    accentColor: typeof value?.accentColor === "string" ? value.accentColor : defaults.accentColor,
-    fontSize: value?.fontSize === "small" || value?.fontSize === "large" || value?.fontSize === "normal" ? value.fontSize : defaults.fontSize,
-    compactMode: typeof value?.compactMode === "boolean" ? value.compactMode : defaults.compactMode
+    theme,
+    colorMode,
+    accentColor: typeof value?.accentColor === "string" && value.accentColor.trim() ? value.accentColor : defaults.accentColor,
+    fontFamily: typeof value?.fontFamily === "string" && value.fontFamily.trim() ? value.fontFamily.trim() : defaults.fontFamily,
+    fontSize: value?.fontSize === "xsmall" || value?.fontSize === "small" || value?.fontSize === "large" || value?.fontSize === "normal" ? value.fontSize : defaults.fontSize,
+    compactMode: typeof value?.compactMode === "boolean" ? value.compactMode : defaults.compactMode,
+    thinText: typeof value?.thinText === "boolean" ? value.thinText : defaults.thinText
   };
 }
 
-function isTheme(value: unknown): value is AppearanceSettings["theme"] {
-  return value === "system" ||
-    value === "light" ||
-    value === "warm" ||
-    value === "rose-light" ||
-    value === "sage" ||
-    value === "dark" ||
-    value === "graphite" ||
-    value === "midnight" ||
-    value === "nord" ||
-    value === "forest" ||
-    value === "plum" ||
-    value === "contrast";
+function normalizeTheme(value: unknown, fallback: AppearanceSettings["theme"]): AppearanceSettings["theme"] {
+  if (value === "forest" || value === "mint" || value === "honey" || value === "parchment" ||
+    value === "gray" || value === "ocean" || value === "lavender" || value === "sakura" || value === "bean" || value === "cream") {
+    return value;
+  }
+  if (value === "sage") return "forest";
+  if (value === "nord" || value === "midnight") return "mint";
+  if (value === "warm" || value === "rose-light" || value === "plum") return "parchment";
+  if (value === "dark" || value === "light" || value === "system" || value === "graphite" || value === "contrast") return "forest";
+  return fallback;
+}
+
+function normalizeColorMode(
+  value: unknown,
+  legacyTheme: string | undefined,
+  fallback: AppearanceSettings["colorMode"]
+): AppearanceSettings["colorMode"] {
+  if (value === "light" || value === "dark" || value === "system") return value;
+  if (legacyTheme === "system") return "system";
+  if (legacyTheme === "light" || legacyTheme === "warm" || legacyTheme === "sage" || legacyTheme === "rose-light") return "light";
+  if (legacyTheme === "dark" || legacyTheme === "graphite" || legacyTheme === "midnight" || legacyTheme === "nord" || legacyTheme === "plum" || legacyTheme === "contrast") return "dark";
+  return fallback;
 }
 
 export function loadRunSettingsFallback(defaults: RunSettings): RunSettings {

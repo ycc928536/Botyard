@@ -1,4 +1,7 @@
 import { BotIdentityFields } from "./BotIdentityFields";
+import { BotSkillsField } from "./BotSkillsField";
+import type { AgentClient } from "../services/agentClient";
+import type { SkillsMode } from "../types/app";
 import { useRef, useState } from "react";
 import type { Bot } from "../utils/bots";
 import { botFromTemplate, botTemplates } from "../utils/botTemplates";
@@ -13,11 +16,13 @@ export type BotPickerProps = {
   onSave: (bot: Bot) => void | Promise<void>;
   onSettings: (id:string)=>void;
   disabled: boolean;
+  client: AgentClient;
+  skillsMode: SkillsMode;
   /** Number of "needs you" items per bot id. */
   needsYou?: Record<string, number>;
 };
 
-export function BotPicker({ bots, activeId, onSelect, onSave, disabled, needsYou, onSettings }: BotPickerProps) {
+export function BotPicker({ bots, activeId, onSelect, onSave, disabled, client, skillsMode, needsYou, onSettings }: BotPickerProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState<Bot | null>(null);
   const [error, setError] = useState("");
@@ -113,6 +118,7 @@ export function BotPicker({ bots, activeId, onSelect, onSave, disabled, needsYou
                   </div>
                 )}
                 <BotIdentityFields draft={draft} setDraft={setDraft} duplicate={duplicate} creating />
+                <BotSkillsField bot={draft} skillsMode={skillsMode} client={client} cwd={draft.projectPath} update={setDraft} />
                 {error && <span role="alert">{error}</span>}
               </div>
               <div className="bot-actions">

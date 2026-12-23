@@ -3,6 +3,8 @@ import { resetChatContext } from "../utils/projectActions";
 import { normalizeTeam } from "../utils/team";
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ApprovalDecision,
+  ApprovalRecord,
   ApprovalState,
   Project,
   RunState,
@@ -136,11 +138,23 @@ export async function loadWorkspaceState(defaults: WorkspaceState): Promise<Work
 }
 
 export async function persistWorkspaceState(state: WorkspaceState): Promise<void> {
-  // Live inspector events are transient. Keep them out of workspace snapshots.
+  // Live inspector events and the in-flight approval's raw input/queue are transient and process-local.
   const persisted: WorkspaceState = {
     ...state,
     runStateByThread: Object.fromEntries(
-      Object.entries(state.runStateByThread).map(([id, run]) => [id, { ...run, events: [] }])
+      Object.entries(state.runStateByThread).map(([id, run]) => [id, {
+        ...run,
+        events: [],
+        pendingApprovalId: undefined,
+        pendingApprovalMessage: undefined,
+        pendingApprovalToolName: undefined,
+        pendingApprovalInput: undefined,
+        pendingApprovalDetails: undefined,
+        approvalQueue: undefined,
+        approvalActionPending: undefined,
+        approvalActionError: undefined,
+        approvalActionStalled: undefined
+      }])
     )
   };
   try {
@@ -170,7 +184,7 @@ function normalizeProjects(value: unknown, defaults: Project[]): Project[] {
       ...(typeof record.lastThreadId === "string" && threads.some(thread => thread.id === record.lastThreadId) ? { lastThreadId: record.lastThreadId } : {}),
       ...(record.archived === true ? { archived: true } : {}),
       ...(record.pinned === true ? { pinned: true } : {}),
-      name: record.id === "codebench" && record.name === "Codebench" ? "AgentMatrix"
+      name: record.id === "codebench" && (record.name === "Codebench" || record.name === "AgentMatrix") ? "Botyard"
         : typeof record.name === "string" && record.name.trim() ? record.name : "Untitled Project",
       path: typeof record.path === "string" && record.path.trim() ? record.path : undefined,
       threads
@@ -192,8 +206,11 @@ function normalizeThreads(value: unknown): ThreadItem[] {
       title: typeof record.title === "string" && record.title.trim() ? record.title : "新对话",
       age: typeof record.age === "string" && record.age.trim() ? record.age : "刚刚",
       status: normalizeThreadStatus(record.status),
+      ...(Number.isFinite(record.updatedAt) && { updatedAt: record.updatedAt }),
       team: normalizeTeam(record.team),
       ...(typeof record.summary === "string" && {summary: record.summary}),
+      ...(typeof record.chatSummary?.text === "string" && typeof record.chatSummary.until === "string"
+        ? { chatSummary: { text: record.chatSummary.text, until: record.chatSummary.until } } : {}),
       ...(typeof record.comparison === "string" && {comparison: record.comparison}),
       ...(typeof record.groupId === "string" && record.groupId.trim() ? { groupId: record.groupId } : {}),
       ...(typeof record.projectId === "string" && record.projectId.trim() ? { projectId: record.projectId } : {}),
@@ -239,6 +256,7 @@ function normalizeRunState(value: unknown, fallback?: RunState): RunState {
     events: Array.isArray(record.events) ? record.events : [],
     changedFiles: normalizeChangedFiles(record.changedFiles),
     approval: normalizeApproval(record.approval),
+    ...(normalizeLastRun(record.lastRun) ? { lastRun: normalizeLastRun(record.lastRun) } : {}),
     expandedFiles: typeof record.expandedFiles === "boolean" ? record.expandedFiles : false,
     status: status === "running" || status === "queued" ? "idle" : status,
     error: typeof record.error === "string" ? record.error : undefined,
@@ -284,15 +302,46 @@ function normalizeTranscript(value: unknown): TranscriptItem[] {
       id: typeof record.id === "string" && record.id.trim() ? record.id : `message-${index}`,
       text: record.text,
       author: typeof record.author === "string" ? record.author.trim() || undefined : undefined,
+      botId: typeof record.botId === "string" && record.botId ? record.botId : undefined,
       contextReferences: Array.isArray(record.contextReferences)
         ? record.contextReferences.filter((reference): reference is string => typeof reference === "string")
         : undefined,
       tone: record.tone === "team-notice" || record.tone === "normal" || record.tone === "subtle" || record.tone === "tool" || record.tone === "error" || record.tone === "user"
         ? record.tone
         : undefined,
-      tool: record.tone === "tool" ? normalizeToolCall(record.tool) : undefined
+      tool: record.tone === "tool" ? normalizeToolCall(record.tool) : undefined,
+      approval: normalizeApprovalRecord(record.approval),
+      ...(record.subagent === true && { subagent: true as const })
     }];
   });
+}
+
+function normalizeApprovalRecord(value: unknown): ApprovalRecord | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Partial<ApprovalRecord>;
+  if (typeof record.id !== "string" || !record.id.trim()) return undefined;
+  if (typeof record.toolName !== "string" || typeof record.summary !== "string") return undefined;
+  const decision = normalizeApprovalDecision(record.decision);
+  if (!decision) return undefined;
+  return { id: record.id, toolName: record.toolName, summary: record.summary, decision };
+}
+
+function normalizeApprovalDecision(value: unknown): ApprovalDecision | undefined {
+  if (value === "allowed" || value === "denied" || value === "expired") return value;
+  // A run that never settled this approval before the app closed leaves it stuck; it cannot still be pending.
+  if (value === "pending") return "expired";
+  return undefined;
+}
+
+function normalizeLastRun(value: unknown): RunState["lastRun"] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const { durationMs, tools, files, failed } = record;
+  if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) return undefined;
+  if (typeof tools !== "number" || !Number.isFinite(tools) || tools < 0) return undefined;
+  if (typeof files !== "number" || !Number.isFinite(files) || files < 0) return undefined;
+  if (typeof failed !== "boolean") return undefined;
+  return { durationMs, tools, files, failed };
 }
 
 function emptyRunState(): RunState {

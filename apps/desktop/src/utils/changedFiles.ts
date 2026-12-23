@@ -62,3 +62,11 @@ export function changedFilesFromValue(value: JsonValue | undefined): ChangedFile
     return fileRecord ? toChangedFile(fileRecord) : [];
   });
 }
+
+/** Path → a cheap fingerprint of its staged and working-tree state. */
+export type ChangeMarks = Record<string, string>;
+
+/** The files that first showed up, or changed again, between two readings. */
+export function filesChangedBetween(files: ChangedFile[], before: ChangeMarks, after: ChangeMarks): ChangedFile[] {
+  return files.filter(({ path }) => Object.hasOwn(after, path) && !(Object.hasOwn(before, path) && before[path] === after[path]));
+}

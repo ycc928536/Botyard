@@ -1,9 +1,11 @@
 import type { ApprovalState, ChangedFile, GitFilePatch } from "../types/app";
 import { parseUnifiedDiff } from "../utils/diffParser";
-import { FileDiffIcon, UndoIcon, CheckIcon } from "./Icons";
+import { FileDiffIcon, UndoIcon, CheckIcon, RefreshIcon } from "./Icons";
 
 type DiffCardProps = {
   checkpoint?: boolean;
+  /** The list covers the whole task (its own worktree), not just the latest turn. */
+  cumulative?: boolean;
   approval: ApprovalState;
   changedFiles: ChangedFile[];
   expanded: boolean;
@@ -22,6 +24,7 @@ type DiffCardProps = {
 
 export function DiffCard({
   checkpoint,
+  cumulative = false,
   approval,
   changedFiles,
   expanded,
@@ -64,19 +67,24 @@ export function DiffCard({
         <div className="diff-title">
           <span className="file-icon"><FileDiffIcon size={18} /></span>
           <div>
-            <strong>已编辑 {changedFiles.length} 个文件</strong>
-            <small><span className="plus">+{totals.plus}</span> <span className="minus">-{totals.minus}</span></small>
+            <strong>{cumulative ? "本任务共改动" : "本轮改动"} {changedFiles.length} 个文件</strong>
+            {changedFiles.some((file) => file.status !== "untracked") ? (
+              <small title={cumulative ? undefined : "相对上次提交，可能包含本轮之前的改动"}>
+                <span className="plus">+{totals.plus}</span> <span className="minus">-{totals.minus}</span>
+              </small>
+            ) : null}
           </div>
         </div>
         <div className="diff-actions">
           {onRefresh ? (
             <button
               type="button"
-              aria-label="刷新变更列表"
+              className="diff-refresh"
+              aria-label="刷新改动"
               title="重新读取当前 Git 变更"
               onClick={onRefresh}
             >
-              刷新
+              <RefreshIcon size={14} />
             </button>
           ) : null}
           <button
@@ -92,7 +100,7 @@ export function DiffCard({
           </button>
           <button
             type="button"
-            className="review"
+            className="mark-reviewed"
             onClick={onReview}
             disabled={approval === "approved"}
             title="标记为「已审阅」，仅更新本地标注，不会批准工具执行，也不会修改仓库"
@@ -119,7 +127,8 @@ export function DiffCard({
               {file.status ? <em className="file-status">{changedFileStatusLabel(file.status)}</em> : null}
             </button>
             <div className="file-row-meta">
-              <small><span className="plus">+{file.plus}</span> <span className="minus">-{file.minus}</span></small>
+              {/* Git has no line counts for a file it does not track yet. */}
+              {file.status !== "untracked" ? <small><span className="plus">+{file.plus}</span> <span className="minus">-{file.minus}</span></small> : null}
               {onRevertFile ? (
                 <button
                   type="button"

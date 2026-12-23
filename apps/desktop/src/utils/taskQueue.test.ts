@@ -37,4 +37,32 @@ describe("task queue", () => {
 
     expect(run).not.toHaveBeenCalledWith("skipped");
   });
+
+  it("runs tasks for different keys concurrently while serializing the same key", async () => {
+    let releaseA1: () => void = () => undefined;
+    let releaseB1: () => void = () => undefined;
+    const a1Done = new Promise<void>((resolve) => { releaseA1 = resolve; });
+    const b1Done = new Promise<void>((resolve) => { releaseB1 = resolve; });
+    const run = vi.fn(async (id: string) => {
+      if (id === "a:1") await a1Done;
+      if (id === "b:1") await b1Done;
+    });
+    const queue = createTaskQueue(run, (id) => id.split(":")[0]);
+
+    const a1 = queue.enqueue("a:1");
+    const a2 = queue.enqueue("a:2");
+    const b1 = queue.enqueue("b:1");
+
+    expect(run).toHaveBeenCalledWith("a:1");
+    expect(run).toHaveBeenCalledWith("b:1");
+    expect(run).not.toHaveBeenCalledWith("a:2");
+
+    releaseB1();
+    await b1;
+    expect(run).not.toHaveBeenCalledWith("a:2");
+
+    releaseA1();
+    await Promise.all([a1, a2]);
+    expect(run).toHaveBeenCalledWith("a:2");
+  });
 });

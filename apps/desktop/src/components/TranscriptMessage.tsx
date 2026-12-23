@@ -1,8 +1,13 @@
 import { avatarGlyph, avatarStyle } from "../utils/botAvatar";
+import { FileTypeIcon } from "./FileTypeIcon";
 import "./transcript.css";
 import { memo, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import type { TranscriptItem } from "../types/app";
+import type { ApprovalDecision, ApprovalRecord, TranscriptItem } from "../types/app";
+import type { FileReference } from "../utils/openEditor";
+import { IMAGE_HINT } from "../utils/chatImages";
+import { describeRunError } from "../utils/runError";
+import { highlightCode } from "../utils/highlight";
 import {
   parseMarkdownBlocks,
   renderInlineMarkdown,
@@ -28,6 +33,7 @@ type TranscriptMessageProps = {
   emoji?: string;
   onEdit?: (message: TranscriptItem) => void;
   onRetry?: () => void;
+  onOpenFile?: (ref: FileReference) => void;
 };
 
 export const COLLAPSE_THRESHOLD = 500;
@@ -45,7 +51,29 @@ function FoldableBody({ text, open, children }: { text: string; open: boolean; c
   );
 }
 
-export const TranscriptMessage = memo(function TranscriptMessage({ index, message, collapsible, latest, continuation, stepLabel, emoji, onEdit, onRetry }: TranscriptMessageProps) {
+function ErrorDetails({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const { title, advice } = useMemo(() => describeRunError(text), [text]);
+
+  return (
+    <>
+      <strong>{title}</strong>
+      <span>{advice}</span>
+      {text.includes(IMAGE_HINT) && <span>{IMAGE_HINT}</span>}
+      <button type="button" className="error-raw-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {expanded ? "收起原始信息" : "查看原始信息"}
+      </button>
+      {expanded && (
+        <div className="error-raw-body">
+          <pre>{text}</pre>
+          <CopyButton text={text} />
+        </div>
+      )}
+    </>
+  );
+}
+
+export const TranscriptMessage = memo(function TranscriptMessage({ index, message, collapsible, latest, continuation, stepLabel, emoji, onEdit, onRetry, onOpenFile }: TranscriptMessageProps) {
   const className = getMessageClass(message, index);
   // Wide content (code, tables) breaks the bubble layout, so those messages stay full width.
   const wide = useMemo(
@@ -80,9 +108,17 @@ export const TranscriptMessage = memo(function TranscriptMessage({ index, messag
   if (message.tone === "error") {
     return (
       <div data-message-index={index} className={className}>
-        <strong>Request failed</strong>
-        <span>{message.text}</span>
+        <ErrorDetails text={message.text} />
         {onRetry && <div className="reply-actions"><RetryButton retry={onRetry} /></div>}
+      </div>
+    );
+  }
+
+  if (message.approval) {
+    return (
+      <div data-message-index={index} data-decision={message.approval.decision} className={`${className} approval-notice`}>
+        <span className="approval-badge">审批</span>
+        <span className="approval-copy">{approvalRecordLabel(message.approval)}</span>
       </div>
     );
   }
@@ -91,7 +127,7 @@ export const TranscriptMessage = memo(function TranscriptMessage({ index, messag
 
   if (isApprovalNotice) {
     return (
-      <div className={`${className} approval-notice`}>
+      <div data-message-index={index} className={`${className} approval-notice`}>
         <span className="approval-badge">审批</span>
         <span className="approval-copy">{message.text}</span>
       </div>
@@ -111,8 +147,8 @@ export const TranscriptMessage = memo(function TranscriptMessage({ index, messag
         </div>
       )}
       {collapsible && message.author && className === "agent-line" && message.text.length > COLLAPSE_THRESHOLD
-        ? <FoldableBody text={message.text} open={!!latest}><MarkdownContent text={message.text} /></FoldableBody>
-        : <MarkdownContent text={message.text} />}
+        ? <FoldableBody text={message.text} open={!!latest}><MarkdownContent text={message.text} onOpenFile={onOpenFile} /></FoldableBody>
+        : <MarkdownContent text={message.text} onOpenFile={onOpenFile} />}
       {className === "agent-line" && message.text.trim() && (
         <div className="reply-actions">
           <CopyButton text={message.text} message="复制回复" />
@@ -122,6 +158,17 @@ export const TranscriptMessage = memo(function TranscriptMessage({ index, messag
     </div>
   );
 });
+
+const APPROVAL_DECISION_LABEL: Record<ApprovalDecision, string> = {
+  pending: "等待确认",
+  allowed: "已允许",
+  denied: "已拒绝",
+  expired: "未处理"
+};
+
+function approvalRecordLabel(approval: ApprovalRecord): string {
+  return `${APPROVAL_DECISION_LABEL[approval.decision]} · ${approval.toolName} · ${approval.summary}`;
+}
 
 function getMessageClass(message: TranscriptItem, index: number) {
   if (message.tone === "error") return "agent-line error";
@@ -137,54 +184,66 @@ function ContextReferences({ references }: { references?: string[] }) {
 
   return (
     <span className="context-reference-list">
-      {references.map((reference) => (
-        <span
-          className="context-reference"
-          key={reference}
-          title={reference}
-          role="button"
-          tabIndex={0}
-          onClick={() => copyPath(reference)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              copyPath(reference);
-            }
-          }}
-        >
-          <span className="context-reference-icon" aria-hidden="true" />
-          <strong>{fileNameFromPath(reference)}</strong>
-          <small>{reference}</small>
-        </span>
-      ))}
+      {references.map((reference) => <ContextReferenceChip key={reference} path={reference} />)}
     </span>
   );
 }
 
-function copyPath(path: string) {
-  try {
-    void navigator.clipboard?.writeText(path);
-  } catch {
-    // Clipboard can be unavailable outside a secure context; ignore.
+function ContextReferenceChip({ path }: { path: string }) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  async function copy() {
+    try {
+      await navigator.clipboard?.writeText(path);
+      setCopied(true);
+    } catch {
+      // Clipboard can be unavailable outside a secure context; ignore.
+    }
   }
+
+  return (
+    <span
+      className="context-reference"
+      title={path}
+      role="button"
+      tabIndex={0}
+      aria-live="polite"
+      onClick={copy}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          void copy();
+        }
+      }}
+    >
+      <FileTypeIcon path={path} />
+      <strong>{copied ? "已复制路径" : fileNameFromPath(path)}</strong>
+    </span>
+  );
 }
 
-function MarkdownContent({ text }: { text: string }) {
+function MarkdownContent({ text, onOpenFile }: { text: string; onOpenFile?: (ref: FileReference) => void }) {
   const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
 
   return (
     <div className="markdown-message">
-      {blocks.map((block, index) => renderMarkdownBlock(block, index))}
+      {blocks.map((block, index) => renderMarkdownBlock(block, index, onOpenFile))}
     </div>
   );
 }
 
-function renderList(block: MarkdownListBlock, key: React.Key): ReactNode {
+function renderList(block: MarkdownListBlock, key: React.Key, onOpenFile?: (ref: FileReference) => void): ReactNode {
   const items = block.items.map((item, itemIndex) => (
     <li key={itemIndex} data-task={item.checked === undefined ? undefined : item.checked ? "done" : "todo"}>
       {item.checked !== undefined && <input type="checkbox" checked={item.checked} readOnly tabIndex={-1} aria-label={item.checked ? "已完成" : "未完成"} />}
-      <span>{renderInlineMarkdown(item.text)}</span>
-      {item.children && renderList(item.children, "nested")}
+      <span>{renderInlineMarkdown(item.text, "", onOpenFile)}</span>
+      {item.children && renderList(item.children, "nested", onOpenFile)}
     </li>
   ));
   return block.ordered
@@ -192,18 +251,18 @@ function renderList(block: MarkdownListBlock, key: React.Key): ReactNode {
     : <ul key={key}>{items}</ul>;
 }
 
-function renderMarkdownBlock(block: MarkdownBlock, index: number): ReactNode {
+function renderMarkdownBlock(block: MarkdownBlock, index: number, onOpenFile?: (ref: FileReference) => void): ReactNode {
   switch (block.type) {
     case "heading": {
       const Tag = (`h${block.level}`) as "h1" | "h2" | "h3" | "h4";
-      return <Tag key={index}>{renderInlineMarkdown(block.text)}</Tag>;
+      return <Tag key={index}>{renderInlineMarkdown(block.text, "", onOpenFile)}</Tag>;
     }
     case "code":
-      return <Snippet key={index} text={block.text} lang={block.lang} />;
+      return <Snippet key={index} text={block.text} lang={block.lang} closed={block.closed} />;
     case "list":
-      return renderList(block, index);
+      return renderList(block, index, onOpenFile);
     case "quote":
-      return <blockquote key={index}>{block.blocks.map((inner, innerIndex) => renderMarkdownBlock(inner, innerIndex))}</blockquote>;
+      return <blockquote key={index}>{block.blocks.map((inner, innerIndex) => renderMarkdownBlock(inner, innerIndex, onOpenFile))}</blockquote>;
     case "rule":
       return <hr key={index} />;
     case "table":
@@ -211,12 +270,16 @@ function renderMarkdownBlock(block: MarkdownBlock, index: number): ReactNode {
         <div className="markdown-table-wrap" key={index}>
           <table>
             <thead>
-              <tr>{block.headers.map((header, cellIndex) => <th key={cellIndex}>{renderInlineMarkdown(header)}</th>)}</tr>
+              <tr>{block.headers.map((header, cellIndex) => (
+                <th key={cellIndex} data-align={block.align[cellIndex]}>{renderInlineMarkdown(header, "", onOpenFile)}</th>
+              ))}</tr>
             </thead>
             <tbody>
               {block.rows.map((row, rowIndex) => (
                 <tr key={rowIndex}>
-                  {block.headers.map((_, cellIndex) => <td key={cellIndex}>{renderInlineMarkdown(row[cellIndex] ?? "")}</td>)}
+                  {block.headers.map((_, cellIndex) => (
+                    <td key={cellIndex} data-align={block.align[cellIndex]}>{renderInlineMarkdown(row[cellIndex] ?? "", "", onOpenFile)}</td>
+                  ))}
                 </tr>
               ))}
             </tbody>
@@ -224,7 +287,7 @@ function renderMarkdownBlock(block: MarkdownBlock, index: number): ReactNode {
         </div>
       );
     case "paragraph":
-      return <p key={index}>{renderInlineMarkdown(block.text)}</p>;
+      return <p key={index}>{renderInlineMarkdown(block.text, "", onOpenFile)}</p>;
   }
 }
 
@@ -266,9 +329,11 @@ function CollapsedToolOutput({ text }: { text: string }) {
   );
 }
 
-function Snippet({ text, output = false, lang }: { text: string; output?: boolean; lang?: string }) {
+function Snippet({ text, output = false, lang, closed = true }: { text: string; output?: boolean; lang?: string; closed?: boolean }) {
   const [wrap, setWrap] = useState(false);
   const kind = output ? "tool-output" : "markdown-code";
+  // A code fence still being streamed has no closing ``` yet; highlighting it risks flicker as tokens shift mid-stream.
+  const html = useMemo(() => closed ? highlightCode(text, lang) : undefined, [text, lang, closed]);
 
   return (
     <div className="snippet" data-wrap={wrap}>
@@ -277,7 +342,9 @@ function Snippet({ text, output = false, lang }: { text: string; output?: boolea
         <button type="button" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>自动换行</button>
         <CopyButton text={text} />
       </div>
-      <pre className={kind}><code className={kind + "-body"}>{text}</code></pre>
+      <pre className={kind}>{html
+        ? <code className={kind + "-body"} dangerouslySetInnerHTML={{ __html: html }} />
+        : <code className={kind + "-body"}>{text}</code>}</pre>
     </div>
   );
 }

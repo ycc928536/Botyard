@@ -56,7 +56,7 @@ describe("DiffCard", () => {
     await user.click(screen.getByRole("button", { name: "撤销 src/b.ts" }));
     expect(onRevertFile).toHaveBeenCalledWith(files[1]);
 
-    await user.click(screen.getByRole("button", { name: "刷新变更列表" }));
+    await user.click(screen.getByRole("button", { name: "刷新改动" }));
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
@@ -79,4 +79,24 @@ describe("DiffCard", () => {
     expect(fileRevert).toBeDisabled();
     expect(fileRevert).toHaveAttribute("title", expect.stringContaining("独立任务工作树"));
   });
+
+  it("keeps marking as reviewed a quiet button, not the primary action", () => {
+    render(<DiffCard approval="pending" changedFiles={files} expanded={false} onToggleExpanded={vi.fn()} onReview={vi.fn()}
+      onSelectFile={vi.fn()} onClosePatch={vi.fn()} onRevert={vi.fn()} />);
+    expect(screen.getAllByRole("button", { name: "标记已审阅" }).at(-1)).not.toHaveClass("review");
+  });
+});
+
+it("says whether the list is this turn's or the whole task's, and hides meaningless counts", () => {
+  const props = { approval: "pending" as const, expanded: false, onReview: vi.fn(), onSelectFile: vi.fn(), onRevert: vi.fn(), onToggleExpanded: vi.fn() };
+  const untracked = [{ path: "new.ts", plus: 0, minus: 0, status: "untracked" as const }];
+  const { rerender, container } = render(<DiffCard {...props} changedFiles={files} />);
+  expect(screen.getByText("本轮改动 2 个文件")).toBeInTheDocument();
+  expect(screen.getByTitle("相对上次提交，可能包含本轮之前的改动")).toHaveTextContent("+7 -1");
+  expect(container.querySelectorAll(".file-row-meta small")).toHaveLength(1);
+  rerender(<DiffCard {...props} changedFiles={untracked} />);
+  expect(container.querySelector(".diff-card")).not.toHaveTextContent("+0");
+  rerender(<DiffCard {...props} changedFiles={files} cumulative revertDisabled />);
+  expect(screen.getByText("本任务共改动 2 个文件")).toBeInTheDocument();
+  expect(screen.queryByTitle("相对上次提交，可能包含本轮之前的改动")).not.toBeInTheDocument();
 });

@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { McpServerConfig } from "../../types/app";
 import type { McpDraft, McpEditorState } from "./shared";
-import { parseMcpCommandLine, parseMcpEnv, formatMcpCommand, invalidEnvLines } from "../../utils/mcp";
+import { parseMcpCommandLine, parseMcpEnv, formatMcpCommand, invalidEnvLines, redactedEnvKeys } from "../../utils/mcp";
 import { probeMcpServer, type McpProbeResult } from "../../utils/mcpProbe";
 import { McpCatalog } from "./McpCatalog";
 import { type McpTemplate } from "../../data/mcpCatalog";
@@ -35,6 +35,14 @@ export function McpSettingsView({
 }) {
   const [showCatalog, setShowCatalog] = useState(false);
   const [probeState, setProbeState] = useState<Record<string, McpProbeResult & { testing?: boolean }>>({});
+  const nameInput = useRef<HTMLInputElement>(null);
+  const [focusRequest, setFocusRequest] = useState(0);
+  useEffect(() => {
+    if (!focusRequest) return;
+    nameInput.current?.scrollIntoView?.({ block: "center" });
+    nameInput.current?.focus();
+  }, [focusRequest]);
+  const focusName = () => setFocusRequest((count) => count + 1);
   const invalidLines = invalidEnvLines(draft.env);
   const enabledCount = servers.filter((server) => server.enabled).length;
   const trimmedArgs = draft.args
@@ -77,7 +85,7 @@ export function McpSettingsView({
         <div className="settings-form-grid mcp-form-grid">
           <label className="settings-field">
             <span>名称</span>
-            <input aria-label="MCP 名称" disabled={disabled} placeholder="例如 filesystem" value={draft.name} onChange={(event) => onDraftChange("name", event.target.value)} />
+            <input ref={nameInput} aria-label="MCP 名称" disabled={disabled} placeholder="例如 filesystem" value={draft.name} onChange={(event) => onDraftChange("name", event.target.value)} />
           </label>
           <label className="settings-field">
             <span>可执行命令</span>
@@ -108,7 +116,7 @@ export function McpSettingsView({
             <textarea
               aria-label="MCP 环境变量"
               disabled={disabled}
-              placeholder={"ROOT=/Users/matrixy/project\nAPI_TOKEN=..."}
+              placeholder={"ROOT=/Users/dev/project\nAPI_TOKEN=..."}
               rows={4}
               value={draft.env}
               onChange={(event) => onDraftChange("env", event.target.value)}
@@ -132,7 +140,7 @@ export function McpSettingsView({
           <h3>MCP Servers</h3>
           <div className="mcp-inline-actions">
             <button type="button" disabled={disabled} onClick={() => setShowCatalog(true)}>浏览目录</button>
-            <button type="button" disabled={disabled} onClick={onNew}>新增 MCP Server</button>
+            <button type="button" disabled={disabled} onClick={() => { onNew(); focusName(); }}>新增 MCP Server</button>
           </div>
         </div>
         {servers.length === 0 ? (
@@ -165,11 +173,14 @@ export function McpSettingsView({
                       </div>
                     ) : null}
                   </div>
+                  {redactedEnvKeys(server.env).length > 0 && (
+                    <div className="mcp-probe-result err">密钥需要重新填写：{redactedEnvKeys(server.env).join("、")}</div>
+                  )}
                   <div className="mcp-server-card-actions">
                     <button type="button" disabled={disabled || probeState[server.id]?.testing} onClick={() => handleTest(server)}>
                       {probeState[server.id]?.testing ? "测试中…" : "测试连接"}
                     </button>
-                    <button type="button" disabled={disabled} onClick={() => onEdit(server)}>编辑</button>
+                    <button type="button" disabled={disabled} onClick={() => { onEdit(server); focusName(); }}>编辑</button>
                     <button type="button" disabled={disabled} onClick={() => onToggle(server.id)}>{server.enabled ? "停用" : "启用"}</button>
                     <button type="button" disabled={disabled} onClick={() => onDelete(server.id)}>删除</button>
                   </div>
@@ -193,7 +204,7 @@ export function McpSettingsView({
     </div>
 
     {showCatalog ? (
-      <McpCatalog onClose={() => setShowCatalog(false)} onUseTemplate={onUseTemplate} />
+      <McpCatalog onClose={() => setShowCatalog(false)} onUseTemplate={(template) => { onUseTemplate(template); focusName(); }} />
     ) : null}
     </>
   );

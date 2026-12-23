@@ -8,12 +8,17 @@ export function isSafeExternalUrl(url: string): boolean {
  * app's own webview away, so links go through the shell plugin; in a plain browser
  * (dev preview, tests) a new tab is used.
  */
-export async function openExternal(url: string): Promise<void> {
-  if (!isSafeExternalUrl(url)) return;
-  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-    const { open } = await import("@tauri-apps/plugin-shell");
-    await open(url);
-    return;
+export async function openExternal(url: string): Promise<boolean> {
+  if (!isSafeExternalUrl(url)) return false;
+  try {
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      const { open } = await import("@tauri-apps/plugin-shell");
+      await open(url);
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+    return true;
+  } catch {
+    return false;
   }
-  window.open(url, "_blank", "noopener,noreferrer");
 }

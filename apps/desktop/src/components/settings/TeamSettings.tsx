@@ -10,7 +10,7 @@ const modes = [
   ["free", "自由讨论", "用 @ 指定发言人，或让全员依次回复。"]
 ] as const;
 
-export function TeamSettings({ bots }: { bots: Bot[] }) {
+export function TeamSettings({ bots, onDirtyChange }: { bots: Bot[]; onDirtyChange?: (dirty: boolean) => void }) {
   const [draft, setDraft] = useState(() => initialTeam(bots));
   const [status, setStatus] = useState<"saved" | "error" | "idle">("idle");
   const members = new Set(draft.memberIds);
@@ -19,6 +19,7 @@ export function TeamSettings({ bots }: { bots: Bot[] }) {
 
   function patch(changes: Partial<Team>) {
     setStatus("idle");
+    onDirtyChange?.(true);
     setDraft({ ...draft, ...changes });
   }
 
@@ -74,6 +75,7 @@ export function TeamSettings({ bots }: { bots: Bot[] }) {
             try {
               saveTeamDefaults(draft);
               setStatus("saved");
+              onDirtyChange?.(false);
             } catch {
               setStatus("error");
             }

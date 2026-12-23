@@ -48,13 +48,13 @@ export const pages = [
   { id: "team", group: "智能体", label: "Bot 与群聊", description: "新群聊的协调人、成员和协作模式", keywords: "团队 自动 临时 需求 部署" },
   { id: "run", group: "智能体", label: "运行", description: "工作目录、权限模式与系统提示", keywords: "最大轮次 prompt cwd" },
   { id: "tools", group: "智能体", label: "工具与子 Agent", description: "允许工具、禁用工具、附加目录与子任务", keywords: "agents json 主 agent 别名 内置工具集" },
-  { id: "session", group: "智能体", label: "会话与安全", description: "会话恢复、持久化、文件检查点与沙箱", keywords: "sandbox fork checkpoint" },
+  { id: "session", group: "智能体", label: "会话与安全", description: "会话恢复、持久化与沙箱", keywords: "sandbox fork" },
   { id: "budget", group: "智能体", label: "推理与预算", description: "思考强度、Token 与费用上限", keywords: "thinking effort usd 成本" },
   { id: "mcp", group: "扩展", label: "MCP", description: "服务、命令、环境变量与连接检测", keywords: "server 目录" },
-  { id: "skills", group: "扩展", label: "Skills 技能", description: "浏览技能目录，选择可用技能", keywords: "能力 列表" },
+  { id: "skills", group: "扩展", label: "Skills 技能", description: "搜索技能市场，安装和管理本机技能", keywords: "能力 列表 市场 安装 卸载" },
   { id: "plugins", group: "扩展", label: "插件", description: "本地插件路径与 Plugins JSON", keywords: "plugin" },
-  { id: "debug", group: "开发者", label: "运行环境", description: "调试日志、运行时与可执行文件", keywords: "debug node bun deno betas hook 提示建议 runtime" },
-  { id: "advanced", group: "开发者", label: "高级配置", description: "Claude SDK 原始参数与 JSON 校验", keywords: "settings managed output format tool config extra args raw options plan 权限提示 设置来源" }
+  { id: "debug", group: "开发者", label: "运行环境", description: "调试日志、运行时与可执行文件", keywords: "debug node bun deno betas runtime" },
+  { id: "advanced", group: "开发者", label: "高级配置", description: "Claude SDK 原始参数与 JSON 校验", keywords: "settings managed tool config extra args raw options plan 设置来源" }
 ] as const;
 
 export type SettingsPage = typeof pages[number]["id"];
@@ -92,19 +92,18 @@ export function selectProfile(settings: RunSettings, profileId: string): RunSett
   return { ...settings, activeModelProfileId: profileId };
 }
 
-export function duplicateProfile(settings: RunSettings, profileId: string): RunSettings {
+export function duplicateProfile(settings: RunSettings, profileId: string, newId: string): RunSettings {
   const sourceProfile = settings.modelProfiles.find((profile) => profile.id === profileId);
   if (!sourceProfile) return settings;
   const profile: ModelProfile = {
     ...sourceProfile,
     failoverId: undefined,
-    id: `profile-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-    name: `${profileLabel(sourceProfile)} Copy`,
+    id: newId,
+    name: `${profileLabel(sourceProfile)} 副本`,
     apiKey: ""
   };
   return {
     ...settings,
-    activeModelProfileId: profile.id,
     modelProfiles: [...settings.modelProfiles, profile]
   };
 }
@@ -135,13 +134,6 @@ export function addProfile(settings: RunSettings, draft: ProfileDraft, id: strin
     activeModelProfileId: profile.id,
     modelProfiles: [...settings.modelProfiles, profile]
   };
-}
-
-export function skillsMode(value: string): "all" | "list" | "off" {
-  const trimmed = value.trim();
-  if (!trimmed) return "off";
-  if (trimmed === "all") return "all";
-  return "list";
 }
 
 export function localPluginPaths(value: string): string[] | undefined {

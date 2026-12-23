@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent } from "../services/agentClient";
 import { liveSummary, type RunState } from "../types/app";
-import { applyAgentEvent, RECENT_EVENT_LIMIT, TOOL_OUTPUT_LIMIT } from "./transcript";
+import { applyAgentEvent, expireApprovals, RECENT_EVENT_LIMIT, resolveApproval, TOOL_OUTPUT_LIMIT } from "./transcript";
 
 function emptyRunState(): RunState {
   return {
@@ -149,5 +149,112 @@ describe("run summary", () => {
   it("marks a failed run", () => {
     const next = applyAgentEvent(applyAgentEvent(emptyRunState(), { type: "session_start", sessionId: "s" }), { type: "error", message: "boom" });
     expect(next.lastRun?.failed).toBe(true);
+  });
+});
+
+describe("approval requests", () => {
+  const bashApproval = (approvalId: string): AgentEvent => ({
+    type: "approval_request",
+    approvalId,
+    toolName: "Bash",
+    input: { command: "pnpm test" }
+  } as AgentEvent);
+
+  it("records a pending approval with the raw input and carried-out details", () => {
+    const next = applyAgentEvent(emptyRunState(), {
+      type: "approval_request",
+      approvalId: "a1",
+      toolName: "Bash",
+      input: { command: "pnpm test" },
+      details: { description: "运行测试", decisionReason: "需要确认", blockedPath: "/repo" }
+    } as AgentEvent);
+
+    expect(next.transcript.at(-1)?.approval).toEqual({
+      id: "a1",
+      toolName: "Bash",
+      summary: "pnpm test",
+      decision: "pending"
+    });
+    expect(next.pendingApprovalInput).toEqual({ command: "pnpm test" });
+    expect(next.pendingApprovalDetails).toEqual({
+      description: "运行测试",
+      decisionReason: "需要确认",
+      blockedPath: "/repo"
+    });
+  });
+
+  it("gives two identical requests separate records, not swallowed by de-dup, and queues the second", () => {
+    let state = applyAgentEvent(emptyRunState(), bashApproval("a1"));
+    state = applyAgentEvent(state, bashApproval("a2"));
+    const approvalRecords = state.transcript.filter((item) => item.approval);
+    expect(approvalRecords).toHaveLength(2);
+    expect(state.pendingApprovalId).toBe("a1");
+    expect(state.approvalQueue).toHaveLength(1);
+    expect(state.approvalQueue?.[0]?.id).toBe("a2");
+
+    const resolved = resolveApproval(state, "a1", "allowed");
+    expect(resolved.pendingApprovalId).toBe("a2");
+    expect(resolved.approvalQueue).toHaveLength(0);
+    expect(resolved.transcript.find((item) => item.approval?.id === "a1")?.approval?.decision).toBe("allowed");
+  });
+
+  it("expires unresolved approvals when the run settles", () => {
+    let state = applyAgentEvent(emptyRunState(), bashApproval("a1"));
+    const next = applyAgentEvent(state, { type: "result", subtype: "success", result: "ok" } as AgentEvent);
+    expect(next.transcript.find((item) => item.approval?.id === "a1")?.approval?.decision).toBe("expired");
+    expect(next.pendingApprovalId).toBeUndefined();
+    expect(next.approvalQueue).toBeUndefined();
+
+    let errored = applyAgentEvent(emptyRunState(), bashApproval("a1"));
+    errored = applyAgentEvent(errored, { type: "error", message: "boom" } as AgentEvent);
+    expect(errored.transcript.find((item) => item.approval?.id === "a1")?.approval?.decision).toBe("expired");
+  });
+
+  it("expireApprovals clears the current and queued approvals as expired", () => {
+    let state = applyAgentEvent(emptyRunState(), bashApproval("a1"));
+    state = applyAgentEvent(state, bashApproval("a2"));
+    const next = expireApprovals(state);
+    expect(next.pendingApprovalId).toBeUndefined();
+    expect(next.approvalQueue).toBeUndefined();
+    expect(next.transcript.filter((item) => item.approval?.decision === "expired")).toHaveLength(2);
+  });
+});
+
+it("labels sub-agent text and still recognises the streamed main answer", () => {
+  let state: RunState = emptyRunState();
+  state = applyAgentEvent(state, { type: "text_delta", text: "主回答" });
+  state = applyAgentEvent(state, { type: "text_delta", text: "子过程", parentToolUseId: "t" });
+  state = applyAgentEvent(state, { type: "result", subtype: "success", result: "主回答" });
+  expect(state.transcript.map(row => [row.text, row.subagent])).toEqual([["主回答", undefined], ["子过程", true]]);
+});
+
+describe("skill loading warnings", () => {
+  it("adds one faint line per distinct warning", () => {
+    const warning = { type: "sdk_message", messageType: "skills_warning", payload: { message: "技能没有加载：没有权限" } } as const;
+    let state = applyAgentEvent(emptyRunState(), warning);
+    state = applyAgentEvent(state, warning);
+    expect(state.transcript).toEqual([expect.objectContaining({ text: "技能没有加载：没有权限", tone: "subtle" })]);
+  });
+});
+
+it("shows a Skill call by the skill's name", () => {
+  const next = applyAgentEvent(emptyRunState(), { type: "tool_start", toolUseId: "s1", name: "Skill", input: { skill: "botyard:debugging" } });
+  expect(next.transcript[0].tool?.target).toBe("botyard:debugging");
+});
+
+describe("context compaction notice", () => {
+  const compaction = (payload: Record<string, string | number>): AgentEvent =>
+    ({ type: "sdk_message", messageType: "compaction", payload });
+
+  it("says in the conversation that older content was compacted", () => {
+    const state = applyAgentEvent(emptyRunState(), compaction({ trigger: "auto", preTokens: 167000 }));
+    expect(state.transcript).toHaveLength(1);
+    expect(state.transcript[0]).toMatchObject({ tone: "subtle",
+      text: "上下文快满了，较早的内容已自动压缩成摘要（压缩前约 167k token），细节可能不完整。" });
+  });
+
+  it("does not claim the context was full for a requested compaction", () => {
+    const state = applyAgentEvent(emptyRunState(), compaction({ trigger: "manual" }));
+    expect(state.transcript[0].text).toBe("较早的内容已压缩成摘要，细节可能不完整。");
   });
 });
