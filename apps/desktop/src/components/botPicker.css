@@ -17,7 +17,7 @@
   height: auto;
   font: inherit;
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   white-space: nowrap;
 }
 
@@ -95,7 +95,7 @@ dialog.bot-picker .bot-header {
 dialog.bot-picker .bot-header h2 {
   margin: 0;
   font-size: 16px;
-  font-weight: 650;
+  font-weight: var(--fw-650);
   letter-spacing: -0.01em;
 }
 
@@ -150,7 +150,7 @@ dialog.bot-picker .bot-create-body {
 
 .bot-picker label {
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
   color: var(--text-primary);
 }
 
@@ -172,7 +172,7 @@ dialog.bot-picker .bot-choice {
   text-align: left;
   color: var(--text-primary);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
 }
 
 dialog.bot-picker .bot-choice:hover:not(:disabled) {
@@ -203,7 +203,7 @@ dialog.bot-picker .bot-choice[aria-pressed="true"] {
   place-items: center;
   border-radius: 9px;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
   background: var(--accent-soft);
   color: var(--accent-color);
   overflow: hidden;
@@ -226,7 +226,7 @@ dialog.bot-picker .bot-choice[aria-pressed="true"] {
 
 .bot-summary {
   flex: 1;
-  font-weight: 550;
+  font-weight: var(--fw-550);
 }
 
 .bot-summary span {
@@ -252,7 +252,7 @@ dialog.bot-picker .bot-create {
   border: 1px dashed color-mix(in srgb, var(--accent-color) 42%, var(--border-strong));
   border-radius: 10px;
   background: transparent;
-  font-weight: 600;
+  font-weight: var(--fw-600);
 }
 
 dialog.bot-picker .bot-create:hover {
@@ -282,7 +282,7 @@ dialog.bot-picker .bot-create:hover {
 .bot-picker .bot-templates.grid > span {
   grid-column: 1 / -1;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
   color: var(--text-secondary);
 }
 
@@ -436,7 +436,7 @@ dialog.bot-picker .bot-templates.grid button:hover {
   border-color: transparent;
   color: var(--accent-contrast);
   background: var(--accent-color);
-  font-weight: 600;
+  font-weight: var(--fw-600);
 }
 
 .bot-picker button.bot-primary:hover:not(:disabled) {
@@ -460,7 +460,7 @@ dialog.bot-picker .bot-templates.grid button:hover {
   padding: 2px 7px;
   border-radius: 999px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
   color: var(--accent-contrast);
   background: var(--accent-color);
 }
@@ -565,7 +565,7 @@ dialog.bot-picker .bot-templates.grid button:hover {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   font-size: 12.5px;
   cursor: pointer;
   user-select: none;

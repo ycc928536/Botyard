@@ -36,7 +36,7 @@
 
 .team-defaults .default-modes button b {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
 }
 
 .team-defaults .default-modes button:hover {
@@ -65,7 +65,7 @@
   align-items: center;
   gap: 9px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   color: var(--text-primary);
   cursor: pointer;
   user-select: none;
@@ -121,7 +121,7 @@
   border-radius: 8px;
   padding: 0 16px;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
   color: var(--accent-contrast);
   background: var(--accent-color);
   box-shadow: var(--shadow-xs);
@@ -146,7 +146,7 @@
   gap: 6px;
   color: var(--text-primary);
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
 }
 
 .team-defaults .settings-card :is(select, textarea) {
@@ -209,7 +209,7 @@
   border: 1px solid var(--border-color);
   background: var(--surface-muted);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   color: var(--text-secondary);
   transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
 }

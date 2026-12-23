@@ -28,7 +28,7 @@
 .settings-card-head h3 {
   margin: 0;
   font-size: 14px;
-  font-weight: 650;
+  font-weight: var(--fw-650);
   color: var(--text-primary);
 }
 
@@ -57,7 +57,7 @@
   background: var(--surface-muted);
   color: var(--text-primary);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   white-space: nowrap;
 }
 
@@ -124,7 +124,7 @@
   background: var(--surface-muted);
   color: var(--text-secondary);
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   white-space: nowrap;
   transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
 }
@@ -140,7 +140,7 @@
   border-color: color-mix(in srgb, var(--accent-color) 50%, var(--border-color));
   background: var(--accent-soft);
   color: var(--accent-color);
-  font-weight: 600;
+  font-weight: var(--fw-600);
 }
 
 .settings-chip.danger {
@@ -172,7 +172,7 @@
   background: color-mix(in srgb, var(--accent-color) 7%, var(--surface-bg));
   color: var(--text-primary);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
 }
 
 .settings-tag-chip button {
@@ -205,7 +205,7 @@
 
 .settings-field-bar > span {
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
   color: var(--text-primary);
 }
 
@@ -221,7 +221,7 @@
   padding: 1px 7px;
   border-radius: 999px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
 }
 
 .settings-json-status.ok {
@@ -246,7 +246,7 @@
   background: var(--surface-bg);
   color: var(--text-secondary);
   font-size: 11px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
 }
 
 .settings-inline-link:hover:not(:disabled) {
@@ -277,7 +277,7 @@
 
 .settings-switch-grid .toggle-row strong {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
   color: var(--text-primary);
 }
 
@@ -307,7 +307,7 @@
   background: transparent;
   color: var(--text-secondary);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   white-space: nowrap;
 }
 
@@ -318,7 +318,7 @@
 .settings-segmented button.active {
   background: var(--surface-bg);
   color: var(--accent-color);
-  font-weight: 600;
+  font-weight: var(--fw-600);
   box-shadow: var(--shadow-xs);
 }
 
@@ -350,7 +350,7 @@
   background: var(--surface-muted);
   color: var(--text-secondary);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
 }
 
 .sdk-field-pill:hover {
@@ -362,7 +362,7 @@
   border-color: var(--accent-color);
   background: var(--accent-soft);
   color: var(--accent-color);
-  font-weight: 600;
+  font-weight: var(--fw-600);
 }
 
 .sdk-field-pill i {
@@ -409,7 +409,7 @@
 
 .mcp-command-preview strong {
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
   color: var(--text-secondary);
   white-space: nowrap;
 }
@@ -436,4 +436,76 @@
   .mcp-dual-textarea-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* Local skills list */
+.skill-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border-color));
+  border-radius: 8px;
+  color: var(--danger);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.skill-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.skill-group h4 {
+  margin: 0 0 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: var(--fw-600);
+}
+
+.skill-row {
+  display: grid;
+  grid-template-columns: 18px minmax(90px, 180px) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border-color);
+  font-size: 12px;
+}
+
+.skill-row strong {
+  overflow-wrap: anywhere;
+}
+
+.skill-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.skill-detail > span:not(.profile-badge) {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.skill-detail em {
+  color: var(--danger);
+  font-style: normal;
+}
+
+.skill-empty {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.settings-card.skill-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }

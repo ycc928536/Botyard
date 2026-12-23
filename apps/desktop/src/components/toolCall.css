@@ -11,7 +11,7 @@ button.tool-call-head:focus-visible { outline: 2px solid var(--accent-color); ou
 .tool-call-icon { flex: none; color: var(--text-muted); }
 .tool-call-verb { flex: none; color: var(--text-secondary); }
 .tool-call-target { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; }
-.tool-call-target strong { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--text-primary); font-weight: 500; }
+.tool-call-target strong { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--text-primary); font-weight: var(--fw-500); }
 .tool-call-target .tool-call-dim { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-size: 12px; direction: rtl; text-align: left; unicode-bidi: plaintext; }
 code.tool-call-target {
   display: block; padding: 1px 6px; border-radius: 5px; background: var(--code-bg, var(--surface-muted));

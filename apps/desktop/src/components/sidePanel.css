@@ -6,7 +6,7 @@
   padding: 5px 10px;
   font: inherit;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
 }
 
 .bot-home button:hover:not(:disabled) {
@@ -27,7 +27,7 @@
 .bot-home h3 {
   margin: 16px 0 8px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
   color: var(--text-secondary);
 }
 
@@ -164,7 +164,7 @@
   padding: 0 10px;
   font: inherit;
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   color: var(--text-secondary);
   background: transparent;
   cursor: pointer;
@@ -178,7 +178,7 @@
 .side-panel > header [aria-selected="true"] {
   color: var(--accent-color);
   background: var(--accent-soft);
-  font-weight: 600;
+  font-weight: var(--fw-600);
 }
 
 .side-panel [role="tabpanel"] {
@@ -256,7 +256,7 @@
 .side-panel > header h2 {
   margin: 0;
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
   padding: 0 4px;
 }
 
@@ -291,7 +291,7 @@
 .bot-item.needs > strong {
   padding-right: 68px;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--fw-600);
 }
 
 .bot-item.done > summary {
@@ -310,7 +310,7 @@
   flex: 1;
   min-width: 0;
   font-size: 12.5px;
-  font-weight: 550;
+  font-weight: var(--fw-550);
 }
 
 .bot-item.done > summary svg {
@@ -326,7 +326,7 @@
 .bot-item-tag {
   flex: none;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: var(--fw-500);
   padding: 1px 7px;
   border-radius: 999px;
   color: var(--text-secondary);
