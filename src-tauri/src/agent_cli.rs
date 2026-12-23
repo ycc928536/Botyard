@@ -35,6 +35,19 @@ pub(super) fn search_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// PATH for the sidecar, so skills find the same tools the app itself looks for.
+#[tauri::command]
+pub fn tool_search_path() -> Result<String, String> {
+    let mut seen = std::collections::HashSet::new();
+    let dirs = search_dirs()
+        .into_iter()
+        .filter(|dir| seen.insert(dir.clone()));
+    env::join_paths(dirs)
+        .map_err(|error| error.to_string())?
+        .into_string()
+        .map_err(|_| "PATH 不是有效的 UTF-8".into())
+}
+
 pub(super) fn executable(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     let binary = format!("{}{}", name, env::consts::EXE_SUFFIX);
     dirs.iter().map(|dir| dir.join(&binary)).find(|path| {
@@ -71,6 +84,19 @@ pub fn cancel_codex_run(run_id: String, runs: tauri::State<'_, Runs>) -> bool {
     }
     false
 }
+
+/// No `--ephemeral`: the saved session is what `resume` reads on the next message.
+const CODEX_EXEC_ARGS: [&str; 9] = [
+    "--ask-for-approval",
+    "never",
+    "exec",
+    "--json",
+    "--ignore-user-config",
+    "--disable",
+    "hooks",
+    "--disable",
+    "plugins",
+];
 
 /// Streams one Codex turn as JSONL. Each line is forwarded to the window as a
 /// `codex://event/<run_id>` event; the final message is returned for the caller.
@@ -122,23 +148,8 @@ pub async fn run_codex_stream(
         let mut cmd = Command::new(binary);
         cmd.env("PATH", env::join_paths(dirs).map_err(|e| e.to_string())?)
             .current_dir(&cwd)
-            .args([
-                "--ask-for-approval",
-                "never",
-                "exec",
-                "--json",
-                "--ephemeral",
-                "--ignore-user-config",
-                "--disable",
-                "hooks",
-                "--disable",
-                "plugins",
-                "--sandbox",
-                sandbox,
-                "--skip-git-repo-check",
-                "--color",
-                "never",
-            ]);
+            .args(CODEX_EXEC_ARGS)
+            .args(["--sandbox", sandbox, "--skip-git-repo-check", "--color", "never"]);
         if let Some(name) = model {
             if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c)) {
                 return Err("模型名称无效".into());
@@ -276,6 +287,20 @@ fn add_reasoning_effort(cmd: &mut Command, effort: Option<&str>) -> Result<(), S
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_keeps_its_session_so_the_next_message_can_resume_it() {
+        assert!(!CODEX_EXEC_ARGS.contains(&"--ephemeral"));
+    }
+
+    #[test]
+    fn tool_search_path_has_homebrew_and_no_duplicates() {
+        let joined = tool_search_path().unwrap();
+        let dirs: Vec<_> = env::split_paths(&joined).collect();
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        let unique: std::collections::HashSet<_> = dirs.iter().collect();
+        assert_eq!(unique.len(), dirs.len());
+    }
 
     use std::sync::Mutex as StdMutex;
 

@@ -48,7 +48,7 @@ fn sanitize_mcp_env_for_storage(env_text: &str) -> String {
             }
             let key = line[..separator_index].trim();
             let value = &line[separator_index + 1..];
-            if key.is_empty() || !is_secret_mcp_env(key, value) {
+            if key.is_empty() || value.trim().is_empty() || !is_secret_mcp_env(key, value) {
                 return line.to_string();
             }
             format!("{key}={REDACTED_ENV_VALUE}")
@@ -129,6 +129,9 @@ pub trait SecretStore {
 pub struct KeychainStore;
 
 const KEYCHAIN_SERVICE: &str = "dev.matrixy.codebench";
+const PROFILES_BUNDLE_ACCOUNT: &str = "model-profiles";
+/// MCP env secrets, as server id → key → value.
+const MCP_ENV_ACCOUNT: &str = "mcp-env";
 
 impl KeychainStore {
     fn entry(account: &str) -> Result<keyring::Entry, String> {
@@ -161,59 +164,120 @@ fn profile_account(profile_id: &str) -> String {
     format!("model-profile:{profile_id}")
 }
 
-fn profile_ids(settings: &RunSettings) -> Vec<String> {
-    settings
-        .get("modelProfiles")
-        .and_then(Value::as_array)
-        .map(|profiles| {
-            profiles
-                .iter()
-                .filter_map(|profile| profile.get("id").and_then(Value::as_str).map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
+type McpSecrets = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
+
+fn read_mcp_secrets(store: &dyn SecretStore) -> Result<McpSecrets, String> {
+    Ok(store
+        .get(MCP_ENV_ACCOUNT)?
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default())
 }
 
-/// Moves each profile's apiKey into the secret store (empty key = remove it),
-/// drops entries of deleted profiles, then saves the settings without keys.
+/// Rebuilds the MCP secret bundle from what is being saved, so removed servers and keys
+/// are forgotten. A `[redacted]` value means "unchanged" and keeps what was stored.
+fn save_mcp_secrets(settings: &RunSettings, store: &dyn SecretStore) -> Result<(), String> {
+    let previous = read_mcp_secrets(store)?;
+    let mut next = McpSecrets::new();
+    for server in settings.get("mcpServers").and_then(Value::as_array).into_iter().flatten() {
+        let Some(id) = server.get("id").and_then(Value::as_str) else { continue };
+        for line in server.get("env").and_then(Value::as_str).unwrap_or("").lines() {
+            let Some((key, value)) = line.split_once('=') else { continue };
+            let key = key.trim();
+            if key.is_empty() || value.trim().is_empty() || !is_secret_mcp_env(key, value) {
+                continue;
+            }
+            let secret = if value.trim() == REDACTED_ENV_VALUE {
+                previous.get(id).and_then(|keys| keys.get(key)).cloned()
+            } else {
+                Some(value.to_string())
+            };
+            if let Some(secret) = secret {
+                next.entry(id.to_string()).or_default().insert(key.to_string(), secret);
+            }
+        }
+    }
+    if next.is_empty() {
+        return store.delete(MCP_ENV_ACCOUNT);
+    }
+    let serialized = serde_json::to_string(&next).map_err(|error| error.to_string())?;
+    store.set(MCP_ENV_ACCOUNT, &serialized)
+}
+
+fn restore_mcp_secrets(settings: &mut RunSettings, store: &dyn SecretStore) {
+    let Some(servers) = settings.get_mut("mcpServers").and_then(Value::as_array_mut) else { return };
+    let has_placeholder = |server: &Value| {
+        server.get("env").and_then(Value::as_str).is_some_and(|env| env.contains(REDACTED_ENV_VALUE))
+    };
+    if !servers.iter().any(has_placeholder) {
+        return;
+    }
+    let Ok(secrets) = read_mcp_secrets(store) else { return };
+    for server in servers {
+        let Some(server) = server.as_object_mut() else { continue };
+        let Some(keys) = server.get("id").and_then(Value::as_str).and_then(|id| secrets.get(id)) else { continue };
+        let Some(env) = server.get("env").and_then(Value::as_str) else { continue };
+        let restored = env
+            .lines()
+            .map(|line| match line.split_once('=') {
+                Some((key, value)) if value.trim() == REDACTED_ENV_VALUE => match keys.get(key.trim()) {
+                    Some(secret) => format!("{}={secret}", key.trim()),
+                    None => line.to_string(),
+                },
+                _ => line.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        server.insert("env".to_string(), Value::String(restored));
+    }
+}
+
+/// Moves all profile apiKeys into a single secret-store bundle (removing it when empty),
+/// then saves the settings without keys.
 pub fn save_run_settings_with_secrets(
     path: impl AsRef<Path>,
     settings: RunSettings,
     store: &dyn SecretStore,
 ) -> Result<(), String> {
-    let path = path.as_ref();
-    let previous_ids = load_run_settings_from_path(path)
-        .map_err(|error| error.to_string())?
-        .map(|previous| profile_ids(&previous))
-        .unwrap_or_default();
-    let current_ids = profile_ids(&settings);
-
-    let mut secret_error = None;
+    let mut keys = std::collections::BTreeMap::<String, String>::new();
     if let Some(profiles) = settings.get("modelProfiles").and_then(Value::as_array) {
         for profile in profiles {
             let Some(id) = profile.get("id").and_then(Value::as_str) else { continue };
             let key = profile.get("apiKey").and_then(Value::as_str).unwrap_or("").trim();
-            let account = profile_account(id);
-            let result = if key.is_empty() { store.delete(&account) } else { store.set(&account, key) };
-            if let Err(error) = result {
-                secret_error = Some(error);
+            if !key.is_empty() {
+                keys.insert(id.to_string(), key.to_string());
             }
         }
     }
-    for id in previous_ids.iter().filter(|id| !current_ids.contains(id)) {
-        if let Err(error) = store.delete(&profile_account(id)) {
-            secret_error = Some(error);
+
+    let secret_error = if keys.is_empty() {
+        // Also drop any legacy per-profile entries so the load-time fallback cannot revive them.
+        let mut error = store.delete(PROFILES_BUNDLE_ACCOUNT).err();
+        if let Some(profiles) = settings.get("modelProfiles").and_then(Value::as_array) {
+            for id in profiles.iter().filter_map(|p| p.get("id").and_then(Value::as_str)) {
+                if let Err(e) = store.delete(&profile_account(id)) {
+                    error = Some(e);
+                }
+            }
         }
-    }
+        error
+    } else {
+        match serde_json::to_string(&keys) {
+            Ok(serialized) => store.set(PROFILES_BUNDLE_ACCOUNT, &serialized).err(),
+            Err(error) => Some(error.to_string()),
+        }
+    };
+
+    let mcp_error = save_mcp_secrets(&settings, store).err();
 
     save_run_settings_to_path(path, settings).map_err(|error| error.to_string())?;
-    match secret_error {
+    match secret_error.or(mcp_error) {
         Some(error) => Err(format!("API 密钥写入钥匙串失败: {error}")),
         None => Ok(()),
     }
 }
 
-/// Loads settings and fills each profile's apiKey back in from the secret store.
+/// Loads settings and fills each profile's apiKey back in from the single secret-store bundle.
+/// On first run after upgrade, migrates legacy per-profile entries into the bundle.
 pub fn load_run_settings_with_secrets(
     path: impl AsRef<Path>,
     store: &dyn SecretStore,
@@ -221,12 +285,42 @@ pub fn load_run_settings_with_secrets(
     let Some(mut settings) = load_run_settings_from_path(path).map_err(|error| error.to_string())? else {
         return Ok(None);
     };
-    if let Some(profiles) = settings.get_mut("modelProfiles").and_then(Value::as_array_mut) {
-        for profile in profiles {
-            let Some(profile) = profile.as_object_mut() else { continue };
-            let Some(id) = profile.get("id").and_then(Value::as_str).map(str::to_string) else { continue };
-            if let Ok(Some(secret)) = store.get(&profile_account(&id)) {
+    restore_mcp_secrets(&mut settings, store);
+    let Some(profiles) = settings.get_mut("modelProfiles").and_then(Value::as_array_mut) else {
+        return Ok(Some(settings));
+    };
+
+    if let Ok(Some(raw)) = store.get(PROFILES_BUNDLE_ACCOUNT) {
+        if let Ok(keys) = serde_json::from_str::<std::collections::BTreeMap<String, String>>(&raw) {
+            for profile in profiles.iter_mut() {
+                let Some(profile) = profile.as_object_mut() else { continue };
+                let Some(id) = profile.get("id").and_then(Value::as_str) else { continue };
+                if let Some(secret) = keys.get(id) {
+                    profile.insert("apiKey".to_string(), Value::String(secret.clone()));
+                }
+            }
+            return Ok(Some(settings));
+        }
+    }
+
+    // Legacy fallback: read per-profile entries once and migrate them into the single bundle.
+    let mut migrated = std::collections::BTreeMap::<String, String>::new();
+    for profile in profiles.iter_mut() {
+        let Some(profile) = profile.as_object_mut() else { continue };
+        let Some(id) = profile.get("id").and_then(Value::as_str).map(str::to_string) else { continue };
+        if let Ok(Some(secret)) = store.get(&profile_account(&id)) {
+            if !secret.trim().is_empty() {
+                migrated.insert(id, secret.clone());
                 profile.insert("apiKey".to_string(), Value::String(secret));
+            }
+        }
+    }
+    if !migrated.is_empty() {
+        if let Ok(serialized) = serde_json::to_string(&migrated) {
+            if store.set(PROFILES_BUNDLE_ACCOUNT, &serialized).is_ok() {
+                for id in migrated.keys() {
+                    let _ = store.delete(&profile_account(id));
+                }
             }
         }
     }
@@ -474,6 +568,7 @@ mod tests {
             ]
         });
         save_run_settings_with_secrets(&path, settings.clone(), &store).unwrap();
+        assert_eq!(store.0.borrow().len(), 1);
 
         let raw = load_run_settings_from_path(&path).unwrap().unwrap();
         assert_eq!(raw["modelProfiles"][0]["apiKey"], "");
@@ -485,6 +580,29 @@ mod tests {
         settings["modelProfiles"] = serde_json::json!([{"id": "a", "apiKey": ""}]);
         save_run_settings_with_secrets(&path, settings, &store).unwrap();
         assert!(store.0.borrow().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn migrates_legacy_per_profile_secrets_into_single_bundle_entry() {
+        let dir = std::env::temp_dir().join(format!("am-secret-migrate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.db");
+        let store = MemoryStore::default();
+        store.set("model-profile:a", "sk-legacy-a").unwrap();
+        store.set("model-profile:b", "sk-legacy-b").unwrap();
+        save_run_settings_to_path(&path, serde_json::json!({
+            "modelProfiles": [
+                {"id": "a", "apiKey": ""},
+                {"id": "b", "apiKey": ""}
+            ]
+        })).unwrap();
+
+        let loaded = load_run_settings_with_secrets(&path, &store).unwrap().unwrap();
+        assert_eq!(loaded["modelProfiles"][0]["apiKey"], "sk-legacy-a");
+        assert_eq!(loaded["modelProfiles"][1]["apiKey"], "sk-legacy-b");
+        assert_eq!(store.0.borrow().len(), 1);
+        assert!(store.0.borrow().contains_key(PROFILES_BUNDLE_ACCOUNT));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -509,10 +627,10 @@ mod tests {
                 "id": "mcp-filesystem",
                 "name": "Filesystem",
                 "command": "npx -y @modelcontextprotocol/server-filesystem",
-                "env": "ROOT=/Users/matrixy",
+                "env": "ROOT=/Users/dev",
                 "enabled": true
             }],
-            "cwd": "/Users/matrixy/project",
+            "cwd": "/Users/dev/project",
             "maxTurns": 7,
             "permissionMode": "acceptEdits",
             "allowedTools": "Read, Edit",
@@ -568,7 +686,7 @@ mod tests {
                 "id": "mcp-github",
                 "name": "GitHub",
                 "command": "npx",
-                "env": "ROOT=/Users/matrixy\nGITHUB_TOKEN=ghp_secret\nSESSION=sk-session-secret",
+                "env": "ROOT=/Users/dev\nGITHUB_TOKEN=ghp_secret\nSESSION=sk-session-secret",
                 "enabled": true
             }],
             "managedSettingsJson": "{\"sandbox\":{\"enabled\":true}}",
@@ -583,7 +701,7 @@ mod tests {
         let raw_db = String::from_utf8_lossy(&raw_db);
 
         assert_eq!(loaded["modelProfiles"][0]["apiKey"], "");
-        assert_eq!(loaded["mcpServers"][0]["env"], "ROOT=/Users/matrixy\nGITHUB_TOKEN=[redacted]\nSESSION=[redacted]");
+        assert_eq!(loaded["mcpServers"][0]["env"], "ROOT=/Users/dev\nGITHUB_TOKEN=[redacted]\nSESSION=[redacted]");
         assert_eq!(loaded["managedSettingsJson"], "{\"sandbox\":{\"enabled\":true}}");
         assert_eq!(loaded["taskBudgetTotal"], "12000");
         assert!(!raw_db.contains("sk-should-not-persist"));
@@ -605,7 +723,7 @@ mod tests {
             "projects": [{
                 "id": "project-1",
                 "name": "demo-app",
-                "path": "/Users/matrixy/demo-app",
+                "path": "/Users/dev/demo-app",
                 "threads": [{
                     "id": "thread-1",
                     "title": "新对话",
@@ -678,5 +796,35 @@ mod tests {
         assert_eq!(remaining[0].id, "audit-2");
 
         let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn mcp_env_secrets_live_in_the_secret_store_and_come_back_on_load() {
+        let dir = std::env::temp_dir().join(format!("am-mcp-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.db");
+        let store = MemoryStore::default();
+        let settings = |env: &str| serde_json::json!({ "modelProfiles": [], "mcpServers": [{ "id": "s1", "env": env }] });
+
+        save_run_settings_with_secrets(&path, settings("API_TOKEN=abc\nGH_SECRET=xyz\nROOT=/tmp"), &store).unwrap();
+        let raw = load_run_settings_from_path(&path).unwrap().unwrap();
+        assert_eq!(raw["mcpServers"][0]["env"], "API_TOKEN=[redacted]\nGH_SECRET=[redacted]\nROOT=/tmp");
+        assert!(store.get(MCP_ENV_ACCOUNT).unwrap().unwrap().contains("abc"));
+        let loaded = load_run_settings_with_secrets(&path, &store).unwrap().unwrap();
+        assert_eq!(loaded["mcpServers"][0]["env"], "API_TOKEN=abc\nGH_SECRET=xyz\nROOT=/tmp");
+
+        // Saving the placeholder keeps the stored secret; a removed key is forgotten.
+        save_run_settings_with_secrets(&path, settings("API_TOKEN=[redacted]"), &store).unwrap();
+        let bundle = store.get(MCP_ENV_ACCOUNT).unwrap().unwrap();
+        assert!(bundle.contains("abc") && !bundle.contains("xyz"));
+
+        // A key the store never had stays as the placeholder.
+        save_run_settings_with_secrets(&path, settings("API_TOKEN=[redacted]\nNEW_TOKEN=[redacted]"), &store).unwrap();
+        let loaded = load_run_settings_with_secrets(&path, &store).unwrap().unwrap();
+        assert_eq!(loaded["mcpServers"][0]["env"], "API_TOKEN=abc\nNEW_TOKEN=[redacted]");
+
+        save_run_settings_with_secrets(&path, serde_json::json!({ "modelProfiles": [], "mcpServers": [] }), &store).unwrap();
+        assert!(store.get(MCP_ENV_ACCOUNT).unwrap().is_none());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

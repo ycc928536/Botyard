@@ -17,7 +17,7 @@ mod native {
             .and_then(|p| p.parent())
             .is_some_and(|p| p.join("Info.plist").is_file())
         {
-            return Err("请从 AgentMatrix.app 启动后启用通知".into());
+            return Err("请从 Botyard.app 启动后启用通知".into());
         }
         let center = UNUserNotificationCenter::currentNotificationCenter();
         let (tx, rx) = mpsc::channel();
@@ -28,7 +28,7 @@ mod native {
             } else {
                 "任务失败"
             }));
-            content.setBody(&NSString::from_str("打开 AgentMatrix 任务中心查看详情"));
+            content.setBody(&NSString::from_str("打开 Botyard 任务中心查看详情"));
             let id = NSString::from_str(&format!("task-{:?}", std::time::SystemTime::now()));
             let request =
                 UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
