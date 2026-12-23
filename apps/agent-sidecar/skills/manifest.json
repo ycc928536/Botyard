@@ -1,0 +1,18 @@
+{
+  "version": "270359743880",
+  "files": {
+    "clarify/LICENSE.txt": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400",
+    "clarify/SKILL.md": "d5c086a2f7290520cef7f22742064077880e6d3f6b9b81c24ad9dc9025b3333e",
+    "debugging/LICENSE.txt": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400",
+    "debugging/SKILL.md": "5235c53a6ef06c8f4244bd098ad8741fdd1813d242463adf3da1716959160825",
+    "frontend-design/LICENSE.txt": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+    "frontend-design/SKILL.md": "d91970639e9f5c37682ac7ab60094d35f1c7c1f38d731bd56396563aee10c1d3",
+    "meeting-report/SKILL.md": "42b142ccbf95679e2d3772052a98dbfa10b7f95d08522d6408e48f817aef2039",
+    "plan/LICENSE.txt": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400",
+    "plan/SKILL.md": "6e7fd1c5a99fc63eab88abbec8ebebb22afd14f102888b1684b0aa74629fc7d0",
+    "test-first/LICENSE.txt": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400",
+    "test-first/SKILL.md": "22e306ab06e562adb3ccbd44603f39982a04107aa068a80b8cfb2aed9981eff1",
+    "verify/LICENSE.txt": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400",
+    "verify/SKILL.md": "6db6e902854a7f3b2d3fd38ed4444ff56b58c42c7236e342cfdc8d85de430a35"
+  }
+}

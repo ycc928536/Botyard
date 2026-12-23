@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ClaudeAgentEvent, ClaudeTurnRequest } from "@app/protocol";
@@ -75,7 +78,7 @@ describe("runClaudeTurn", () => {
           type: "stdio",
           command: "npx",
           args: ["-y", "@modelcontextprotocol/server-filesystem"],
-          env: { ROOT: "/Users/matrixy/project" },
+          env: { ROOT: "/Users/dev/project" },
         },
       },
     }, () => undefined, { query });
@@ -88,7 +91,7 @@ describe("runClaudeTurn", () => {
             type: "stdio",
             command: "npx",
             args: ["-y", "@modelcontextprotocol/server-filesystem"],
-            env: { ROOT: "/Users/matrixy/project" },
+            env: { ROOT: "/Users/dev/project" },
           },
         },
       }),
@@ -334,7 +337,7 @@ describe("runClaudeTurn", () => {
           event: {
             type: "content_block_delta",
             content_block: { type: "tool_use", id: "tool-1", name: "Read" },
-            delta: { type: "input_json_delta", partial_json: "\"/Users/matrixy/Downloads/build_docker.sh\"}" },
+            delta: { type: "input_json_delta", partial_json: "\"/Users/dev/Downloads/build_docker.sh\"}" },
           },
         },
       ]),
@@ -352,7 +355,7 @@ describe("runClaudeTurn", () => {
         sessionId: "session-1",
         toolUseId: "tool-1",
         name: "Read",
-        input: { path: "/Users/matrixy/Downloads/build_docker.sh" },
+        input: { path: "/Users/dev/Downloads/build_docker.sh" },
       },
     ]);
   });
@@ -560,6 +563,14 @@ it("forwards task lifecycle updates without exposing the background prompt", asy
   }
 });
 
+it("reports a context compaction instead of another session start", async()=>{
+  const {mapSdkMessage}=await import("./runner.js");
+  expect(mapSdkMessage({type:"system",subtype:"compact_boundary",session_id:"s1",
+    compact_metadata:{trigger:"auto",pre_tokens:167000,post_tokens:21000}})).toEqual([
+    {type:"sdk_message",sessionId:"s1",messageType:"compaction",payload:{trigger:"auto",preTokens:167000}}
+  ]);
+});
+
 it("does not send a manual official key to an inherited proxy",()=>{
   vi.stubEnv("ANTHROPIC_BASE_URL","https://inherited.example.test");
   vi.stubEnv("ANTHROPIC_AUTH_TOKEN","wrong-token");
@@ -570,4 +581,114 @@ it("does not send a manual official key to an inherited proxy",()=>{
     expect(options.env?.ANTHROPIC_API_KEY).toBe("key-only");
     expect(options.settingSources).not.toContain("user");
   } finally {vi.unstubAllEnvs();}
+});
+
+describe("sub-agent text", () => {
+  const stream = [
+    { type: "system", subtype: "init", session_id: "s" },
+    { type: "stream_event", session_id: "s", parent_tool_use_id: "task-1", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "子片段" } } },
+    { type: "assistant", session_id: "s", parent_tool_use_id: "task-1", message: { content: [{ type: "text", text: "子结论" }] } },
+    { type: "assistant", session_id: "s", parent_tool_use_id: null, message: { content: [{ type: "text", text: "主回复" }] } },
+    { type: "stream_event", session_id: "s", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "主片段" } } },
+    { type: "assistant", session_id: "s", parent_tool_use_id: "task-1", message: { content: [{ type: "text", text: "子补充" }] } },
+  ];
+  async function texts(forwardSubagentText?: boolean) {
+    const events: ClaudeAgentEvent[] = [];
+    await runClaudeTurn({ ...baseRequest, forwardSubagentText }, (event) => { events.push(event); }, { query: () => messages(stream) });
+    return events.flatMap(event => event.type === "text_delta" ? [[event.text, event.parentToolUseId]] : []);
+  }
+
+  it("is tagged with its parent and never suppresses the main reply", async () => {
+    expect(await texts(true)).toEqual([["子结论", "task-1"], ["主回复", undefined], ["主片段", undefined], ["子补充", "task-1"]]);
+  });
+
+  it("is dropped when forwarding is off", async () => {
+    expect(await texts()).toEqual([["主回复", undefined], ["主片段", undefined]]);
+  });
+});
+
+// The command is only a string handed to the permission callbacks; nothing runs it.
+describe("risky Bash commands", () => {
+  const bash = { tool_name: "Bash", tool_input: { command: "rm -rf build" } };
+  const reason = "会删除文件";
+
+  function setup(patch: Partial<ClaudeTurnRequest>, behavior: "allow" | "deny" = "deny") {
+    const request: ClaudeTurnRequest = { ...baseRequest, ...patch };
+    const events: ClaudeAgentEvent[] = [];
+    const args = createSdkQueryArgs(request, "hi",
+      { approvalDecisions: { waitForDecision: async approvalId => ({ type: "approval_decision", approvalId, behavior }) } },
+      event => { events.push(event); });
+    const matcher = (args.options.hooks as Record<string, Array<{ matcher?: string; hooks: Array<(input: unknown) => Promise<unknown>> }>>).PreToolUse![0]!;
+    return { request, events, matcher, hook: (input: unknown = bash) => matcher.hooks[0]!(input), canUseTool: args.options.canUseTool };
+  }
+  const ask = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason } };
+
+  it.each(["acceptEdits", "auto"] as const)("%s: the hook asks and the callback waits for the user", async permissionMode => {
+    const { matcher, hook, canUseTool, events } = setup({ permissionMode }, "allow");
+    expect(matcher.matcher).toBe("Bash");
+    expect(await hook()).toEqual(ask);
+    expect(await canUseTool("Bash", bash.tool_input, {})).toMatchObject({ behavior: "allow" });
+    expect(events).toEqual([expect.objectContaining({ type: "approval_request", details: { decisionReason: reason } })]);
+  });
+
+  it("denies when the user says no", async () => {
+    const { canUseTool } = setup({ permissionMode: "acceptEdits" }, "deny");
+    expect(await canUseTool("Bash", bash.tool_input, {})).toMatchObject({ behavior: "deny" });
+  });
+
+  it("leaves ordinary commands to run", async () => {
+    const { hook, canUseTool, events } = setup({ permissionMode: "acceptEdits" });
+    expect(await hook({ tool_name: "Bash", tool_input: { command: "npm test" } })).toEqual({ continue: true });
+    expect(await canUseTool("Bash", { command: "npm test" }, {})).toMatchObject({ behavior: "allow" });
+    expect(events).toEqual([]);
+  });
+
+  it.each(["default", "plan", "dontAsk", "bypassPermissions"] as const)("%s: the hook stays out of it", async permissionMode => {
+    expect(await setup({ permissionMode }).hook()).toEqual({ continue: true });
+  });
+
+  it("default asks as before, without a reason of ours; bypass does not ask", async () => {
+    const asked = setup({ permissionMode: "default" }, "allow");
+    await asked.canUseTool("Bash", bash.tool_input, {});
+    expect(asked.events).toHaveLength(1);
+    expect(asked.events[0]).not.toHaveProperty("details");
+    const bypass = setup({ permissionMode: "bypassPermissions" });
+    expect(await bypass.canUseTool("Bash", bash.tool_input, {})).toMatchObject({ behavior: "allow" });
+    expect(bypass.events).toEqual([]);
+  });
+
+  it("follows a mode switched while running", async () => {
+    const { request, hook } = setup({ permissionMode: "default" });
+    request.permissionMode = "acceptEdits";
+    expect(await hook()).toEqual(ask);
+  });
+
+  it("adds no hook to a conversation without a project", () => {
+    const args = createSdkQueryArgs({ id: "r", prompt: "p", tools: [] }, "p", {}, undefined, undefined, "/tmp/x");
+    expect(args.options.hooks).toBeUndefined();
+  });
+});
+
+describe("pasted images", () => {
+  const request: ClaudeTurnRequest = { id: "r", prompt: "看图", tools: [], images: [{ path: "/nowhere/paste-1.png" }] };
+
+  it("reports an unusable image and never starts the model", async () => {
+    const query = vi.fn<ClaudeQueryFunction>(() => messages([]));
+    const events: ClaudeAgentEvent[] = [];
+    await runClaudeTurn(request, event => { events.push(event); }, { query, attachmentsRoot: "/nowhere" });
+    expect(events).toEqual([expect.objectContaining({ type: "error", message: expect.stringContaining("图片 paste-1.png") })]);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it("sends image blocks ahead of the text", async () => {
+    const root = mkdtempSync(join(tmpdir(), "runner-images-"));
+    writeFileSync(join(root, "paste-1.png"), Buffer.from("\x89PNG\r\n\x1a\n-", "latin1"));
+    const seen: unknown[] = [];
+    const query: ClaudeQueryFunction = args => (async function* () {
+      for await (const message of args.prompt as AsyncIterable<{ message: { content: unknown } }>) seen.push(message.message.content);
+    })();
+    await runClaudeTurn({ ...request, images: [{ path: join(root, "paste-1.png") }] }, () => undefined, { query, attachmentsRoot: root });
+    rmSync(root, { recursive: true, force: true });
+    expect(seen).toEqual([[expect.objectContaining({ type: "image" }), { type: "text", text: "看图" }]]);
+  });
 });
