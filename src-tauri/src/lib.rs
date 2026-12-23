@@ -1,4 +1,32 @@
 mod agent_cli;
+
+#[tauri::command]
+async fn save_chat_export(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let extension = request.headers().get("x-ext")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("导出内容缺失".into());
+    };
+    if !matches!(extension.as_str(), "json" | "md" | "html" | "pdf") {
+        return Err("不支持的导出格式".into());
+    }
+    let Some(file) = app.dialog().file()
+        .add_filter(extension.to_uppercase(), &[&extension])
+        .set_file_name(format!("聊天记录.{extension}"))
+        .blocking_save_file() else {
+            return Ok(false);
+        };
+    let path = file.into_path().map_err(|e| e.to_string())?;
+    if path.extension().and_then(|ext| ext.to_str()) != Some(extension.as_str()) {
+        return Err(format!("请使用 .{extension} 扩展名"));
+    }
+    std::fs::write(path, data).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 mod notifications;
 mod bots;
 mod checkpoint;
@@ -279,20 +307,61 @@ fn clear_audit_records(app: tauri::AppHandle, before: Option<i64>) -> Result<usi
 #[tauri::command]
 fn load_git_diff_summary(cwd: String) -> Result<Vec<ChangedFile>, String> {
     let repository = git_repository_root(&cwd)?;
+    // NUL-separated output keeps paths as they are on disk; a rename is listed as its two paths.
+    let lines = |args: &[&str]| run_git(&repository, args).map(|out| out.replace('\0', "\n"));
     let unstaged = parse_git_numstat_with_status(
-        &run_git(&repository, &["diff", "--numstat"])?,
+        &lines(&["diff", "--numstat", "--no-renames", "-z"])?,
         ChangedFileStatus::Unstaged,
     );
     let staged = parse_git_numstat_with_status(
-        &run_git(&repository, &["diff", "--cached", "--numstat"])?,
+        &lines(&["diff", "--cached", "--numstat", "--no-renames", "-z"])?,
         ChangedFileStatus::Staged,
     );
-    let untracked = parse_git_untracked_files(&run_git(
-        &repository,
-        &["ls-files", "--others", "--exclude-standard"],
-    )?);
+    let untracked =
+        parse_git_untracked_files(&lines(&["ls-files", "--others", "--exclude-standard", "-z"])?);
 
     Ok(merge_git_diff_summaries(unstaged, staged, untracked))
+}
+
+/// A fingerprint per changed path, so two readings show what a turn touched.
+/// Only plumbing and metadata: nothing is written to the repository and no file is read.
+#[tauri::command]
+fn load_git_change_marks(cwd: String) -> Result<BTreeMap<String, String>, String> {
+    let repository = git_repository_root(&cwd)?;
+    let run = |args: &[&str]| run_git(&repository, args);
+    let mut paths = String::new();
+    paths += &run(&["diff-files", "--name-only", "-z"])?;
+    paths += &run(&["diff", "--cached", "--name-only", "--no-renames", "-z"])?;
+    paths += &run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let index = run(&["ls-files", "--stage", "-z"])?;
+    // Each entry is "<mode> <blob> <stage>\t<path>".
+    let blobs: BTreeMap<&str, &str> = index
+        .split('\0')
+        .filter_map(|entry| {
+            let (info, path) = entry.split_once('\t')?;
+            Some((path, info.split(' ').nth(1)?))
+        })
+        .collect();
+
+    Ok(paths
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(|path| {
+            let mark = match std::fs::symlink_metadata(repository.join(path)) {
+                Ok(metadata) => {
+                    let modified = metadata
+                        .modified()
+                        .ok()
+                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |since| since.as_nanos());
+                    let blob = blobs.get(path).copied().unwrap_or("-");
+                    format!("{blob}:{}:{modified}", metadata.len())
+                }
+                Err(_) => "deleted".to_string(),
+            };
+            (path.to_string(), mark)
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -430,6 +499,289 @@ fn write_file(cwd: String, path: String, content: String) -> Result<(), String> 
     }
     std::fs::write(&full_path, &content)
         .map_err(|error| format!("Failed to write {}: {}", full_path.display(), error))
+}
+
+#[derive(serde::Serialize)]
+struct ReferencedFile {
+    path: String,
+    content: String,
+}
+
+const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
+
+#[tauri::command(async)]
+fn read_referenced_file(cwd: String, path: String) -> Result<ReferencedFile, String> {
+    if cwd.trim().is_empty() {
+        return Err("当前对话没有关联项目目录".to_string());
+    }
+    let root = Path::new(cwd.trim()).canonicalize().map_err(|error| error.to_string())?;
+    let target = resolve_editor_target_path(&cwd, &path)?
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let relative = target
+        .strip_prefix(&root)
+        .map_err(|_| "该文件不在当前项目目录内，无法预览".to_string())?;
+    if target.metadata().map_err(|error| error.to_string())?.len() > MAX_PREVIEW_BYTES {
+        return Err("文件超过 2MB，无法预览".to_string());
+    }
+    Ok(ReferencedFile {
+        path: relative.to_string_lossy().replace('\\', "/"),
+        content: std::fs::read_to_string(&target).map_err(|error| format!("无法读取文件：{error}"))?,
+    })
+}
+
+#[tauri::command(async)]
+fn open_in_editor(
+    cwd: String,
+    path: String,
+    line: Option<u32>,
+    column: Option<u32>,
+) -> Result<(), String> {
+    let target = resolve_editor_target_path(&cwd, &path)?;
+    launch_in_idea(&target, line, column)
+}
+
+/// Only an existing SKILL.md named by absolute path may be revealed.
+fn skill_file(path: &str) -> Result<std::path::PathBuf, String> {
+    let target = std::path::PathBuf::from(path);
+    if !target.is_absolute() || target.file_name() != Some(std::ffi::OsStr::new("SKILL.md")) {
+        return Err("只能显示 SKILL.md 文件".into());
+    }
+    if !target.is_file() {
+        return Err("文件不存在".into());
+    }
+    Ok(target)
+}
+
+#[tauri::command]
+fn reveal_skill(path: String) -> Result<(), String> {
+    let target = skill_file(&path)?;
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(&target)
+        .status()
+        .map_err(|error| format!("无法打开 Finder：{error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("无法在 Finder 中显示".into())
+    }
+}
+
+#[tauri::command]
+fn list_system_fonts() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(output) = std::process::Command::new("/usr/bin/atsutil")
+            .args(["fonts", "-list"])
+            .output()
+        {
+            if output.status.success() {
+                return parse_atsutil_families(&String::from_utf8_lossy(&output.stdout));
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn parse_atsutil_families(output: &str) -> Vec<String> {
+    let mut in_families = false;
+    let mut families = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed == "System Families:" {
+            in_families = true;
+            continue;
+        }
+        if !in_families || trimmed.is_empty() || trimmed.starts_with('.') {
+            continue;
+        }
+        families.push(trimmed.to_string());
+    }
+    families.sort_by_key(|f| f.to_lowercase());
+    families.dedup();
+    families
+}
+
+const EDITOR_SEARCH_IGNORED_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".next",
+    ".nuxt",
+    ".pnpm-store",
+    ".worktrees",
+    ".idea",
+    ".codegraph",
+    "__pycache__",
+    ".venv",
+    "out",
+];
+
+fn normalize_editor_query_path(raw_path: &str) -> Result<String, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return Err("文件路径无效".to_string());
+    }
+    let without_scheme = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+    let decoded = without_scheme.replace("%20", " ");
+    Ok(decoded)
+}
+
+fn resolve_editor_target_path(cwd: &str, raw_path: &str) -> Result<PathBuf, String> {
+    let cleaned = normalize_editor_query_path(raw_path)?;
+    let candidate = PathBuf::from(&cleaned);
+    if candidate.is_absolute() && candidate.is_file() {
+        return Ok(candidate);
+    }
+
+    let cwd_trimmed = cwd.trim();
+    if !cwd_trimmed.is_empty() {
+        let root = Path::new(cwd_trimmed);
+        let rel = cleaned.trim_start_matches("./");
+        let direct = root.join(rel);
+        if direct.is_file() {
+            return Ok(direct);
+        }
+
+        // Fall back to suffix matching inside cwd for short references like `SourceOnlyMapping.tsx`
+        // or `tableMapping/index.tsx`.
+        let needle = rel.replace('\\', "/").trim_start_matches('/').to_string();
+        if !needle.is_empty() && !needle.contains("..") {
+            if let Some(found) = find_file_by_suffix(root, &needle) {
+                return Ok(found);
+            }
+        }
+    }
+
+    Err(format!("未找到文件：{cleaned}"))
+}
+
+fn find_file_by_suffix(root: &Path, needle: &str) -> Option<PathBuf> {
+    use std::collections::VecDeque;
+
+    let mut queue = VecDeque::new();
+    queue.push_back(root.to_path_buf());
+    let mut visited = 0usize;
+    const MAX_ENTRIES: usize = 300_000;
+    let suffix = format!("/{needle}");
+    let mut best: Option<(usize, PathBuf)> = None;
+
+    while let Some(dir) = queue.pop_front() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > MAX_ENTRIES {
+                return best.map(|(_, p)| p);
+            }
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if EDITOR_SEARCH_IGNORED_DIRS.iter().any(|ignored| *ignored == name) {
+                    continue;
+                }
+                queue.push_back(path);
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            let Ok(rel) = path.strip_prefix(root) else { continue };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if rel_str == needle || rel_str.ends_with(&suffix) {
+                let depth = rel_str.matches('/').count();
+                if best.as_ref().is_none_or(|(best_depth, _)| depth < *best_depth) {
+                    best = Some((depth, path));
+                }
+            }
+        }
+    }
+
+    best.map(|(_, p)| p)
+}
+
+fn idea_open_args(file: &Path, line: Option<u32>, column: Option<u32>) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(l) = line.filter(|l| *l > 0) {
+        args.push("--line".to_string());
+        args.push(l.to_string());
+        if let Some(c) = column.filter(|c| *c > 0) {
+            args.push("--column".to_string());
+            args.push(c.to_string());
+        }
+    }
+    args.push(file.to_string_lossy().into_owned());
+    args
+}
+
+fn find_idea_cli() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut candidates: Vec<PathBuf> = vec![
+        PathBuf::from("/usr/local/bin/idea"),
+        PathBuf::from("/opt/homebrew/bin/idea"),
+        PathBuf::from("/Applications/IntelliJ IDEA.app/Contents/MacOS/idea"),
+        PathBuf::from("/Applications/IntelliJ IDEA Ultimate.app/Contents/MacOS/idea"),
+        PathBuf::from("/Applications/IntelliJ IDEA CE.app/Contents/MacOS/idea"),
+    ];
+    if let Some(home_dir) = home {
+        candidates.insert(
+            0,
+            home_dir.join("Library/Application Support/JetBrains/Toolbox/scripts/idea"),
+        );
+        candidates.push(home_dir.join("Applications/IntelliJ IDEA.app/Contents/MacOS/idea"));
+        candidates.push(home_dir.join("Applications/IntelliJ IDEA Ultimate.app/Contents/MacOS/idea"));
+        candidates.push(home_dir.join("Applications/IntelliJ IDEA CE.app/Contents/MacOS/idea"));
+    }
+    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+        return Some(found);
+    }
+    if let Ok(path_env) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            let p = dir.join("idea");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn launch_in_idea(file: &Path, line: Option<u32>, column: Option<u32>) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+
+    let args = idea_open_args(file, line, column);
+    if let Some(cli) = find_idea_cli() {
+        Command::new(&cli)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("启动 IntelliJ IDEA 失败：{error}"))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        for app_name in ["IntelliJ IDEA", "IntelliJ IDEA Ultimate", "IntelliJ IDEA CE"] {
+            let status = Command::new("/usr/bin/open")
+                .args(["-a", app_name])
+                .arg(file)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if status.is_ok_and(|s| s.success()) {
+                return Ok(());
+            }
+        }
+    }
+
+    Err("未找到 IntelliJ IDEA，请确认已安装或配置 idea 命令行工具".to_string())
 }
 
 fn parse_git_numstat_with_status(output: &str, status: ChangedFileStatus) -> Vec<ChangedFile> {
@@ -812,7 +1164,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            save_chat_export,
             agent_cli::detect_agent_clis,
+            agent_cli::tool_search_path,
             agent_cli::run_codex_stream,
             agent_cli::cancel_codex_run,
             load_run_settings,
@@ -823,6 +1177,7 @@ pub fn run() {
             load_audit_records,
             clear_audit_records,
             load_git_diff_summary,
+            load_git_change_marks,
             load_git_file_patch,
             create_task_worktree,
             team_git::team_base, team_git::team_snapshot, team_git::team_patch,
@@ -833,7 +1188,11 @@ pub fn run() {
             restore_git_changes,
             list_directory,
             read_file,
+            read_referenced_file,
             write_file,
+            open_in_editor,
+            reveal_skill,
+            list_system_fonts,
             save_attachment,
             list_models,
             codex_config_model,
@@ -853,6 +1212,51 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_existing_skill_file_can_be_revealed() {
+        let root = std::env::temp_dir().join(format!("am-reveal-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("folder/SKILL.md")).unwrap();
+        std::fs::write(root.join("SKILL.md"), "x").unwrap();
+        std::fs::write(root.join("notes.md"), "x").unwrap();
+        let text = |path: std::path::PathBuf| path.to_string_lossy().into_owned();
+        assert!(skill_file(&text(root.join("SKILL.md"))).is_ok());
+        assert!(skill_file("SKILL.md").is_err());
+        for bad in ["notes.md", "missing/SKILL.md", "folder/SKILL.md"] {
+            assert!(reveal_skill(text(root.join(bad))).is_err(), "{bad}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn referenced_files_are_found_by_name_in_large_projects() {
+        let root = std::env::temp_dir().join(format!("am-big-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("module/src")).unwrap();
+        for i in 0..16_000 {
+            std::fs::write(root.join(format!("filler-{i}")), "").unwrap();
+        }
+        std::fs::write(root.join("module/src/Deep.java"), "class Deep {}").unwrap();
+
+        let found = read_referenced_file(root.to_string_lossy().into_owned(), "Deep.java".into());
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(found.unwrap().path, "module/src/Deep.java");
+    }
+
+    #[test]
+    fn referenced_files_resolve_by_name_but_stay_inside_the_workspace() {
+        let base = std::env::temp_dir().join(format!("am-ref-{}", std::process::id()));
+        let root = base.join("project");
+        std::fs::create_dir_all(root.join("src/db")).unwrap();
+        std::fs::write(root.join("src/db/Dialect.java"), "class A {}").unwrap();
+        std::fs::write(base.join("secret.txt"), "no").unwrap();
+        let cwd = root.to_string_lossy().into_owned();
+
+        let found = read_referenced_file(cwd.clone(), "Dialect.java".into()).unwrap();
+        assert_eq!((found.path.as_str(), found.content.as_str()), ("src/db/Dialect.java", "class A {}"));
+        assert!(read_referenced_file(cwd.clone(), "../secret.txt".into()).is_err());
+        assert!(read_referenced_file(cwd, base.join("secret.txt").to_string_lossy().into_owned()).is_err());
+        let _ = std::fs::remove_dir_all(base);
+    }
 
     #[test]
     fn model_list_urls_and_parsing() {
@@ -913,6 +1317,67 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         assert!(legacy.join("settings.db").exists());
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn marks_every_changed_path_without_writing_to_the_repository() {
+        let root = std::env::temp_dir().join(format!("botyard-marks-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::create_dir_all(&root).unwrap();
+        let cwd = root.to_string_lossy().into_owned();
+        let git = |args: &[&str]| run_git(&root, args).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "user.name", "test"]);
+        for name in ["staged.txt", "edited.txt", "gone.txt", "clean.txt", "from.txt", "中文 名.txt"] {
+            write(name, name);
+        }
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        write("staged.txt", "staged change");
+        git(&["add", "staged.txt"]);
+        write("edited.txt", "edit");
+        write("中文 名.txt", "改过");
+        std::fs::remove_file(root.join("gone.txt")).unwrap();
+        git(&["mv", "from.txt", "to.txt"]);
+        write("新 文件.txt", "new");
+
+        let snapshot = || {
+            (
+                git(&["status", "--porcelain"]),
+                run_git(&root, &["count-objects", "-v"]).unwrap(),
+                std::fs::read(root.join(".git/index")).unwrap(),
+            )
+        };
+        let before = snapshot();
+        let marks = load_git_change_marks(cwd.clone()).unwrap();
+        assert_eq!(snapshot().2, before.2);
+        assert_eq!(snapshot(), before);
+
+        let mut listed: Vec<_> = load_git_diff_summary(cwd.clone())
+            .unwrap()
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        listed.sort();
+        let mut expected = vec![
+            "edited.txt", "from.txt", "gone.txt", "staged.txt", "to.txt", "中文 名.txt", "新 文件.txt",
+        ];
+        expected.sort();
+        assert_eq!(listed, expected);
+        assert_eq!(marks.keys().collect::<Vec<_>>(), expected);
+        assert_eq!(marks["gone.txt"], "deleted");
+
+        write("edited.txt", "edit again");
+        write("新 文件.txt", "newer");
+        let after = load_git_change_marks(cwd).unwrap();
+        assert_ne!(after["edited.txt"], marks["edited.txt"]);
+        assert_ne!(after["新 文件.txt"], marks["新 文件.txt"]);
+        assert_eq!(after["staged.txt"], marks["staged.txt"]);
+        std::fs::remove_dir_all(&root).ok();
+
+        assert!(load_git_change_marks(std::env::temp_dir().to_string_lossy().into_owned()).is_err());
     }
 
     #[test]
@@ -1115,6 +1580,41 @@ mod tests {
     fn allows_no_index_diff_status_for_untracked_patch_preview() {
         assert_eq!(diff_allowed_statuses(&["diff", "--no-index", "--", "/dev/null", "new.txt"]), &[0, 1]);
         assert_eq!(diff_allowed_statuses(&["diff", "--", "src/lib.rs"]), &[0]);
+    }
+
+    #[test]
+    fn resolves_editor_target_paths_by_exact_relative_and_suffix() {
+        let root = temp_test_dir("editor-target");
+        let nested = root.join("src/components/tableMapping");
+        std::fs::create_dir_all(&nested).expect("create nested");
+        let target = nested.join("index.tsx");
+        std::fs::write(&target, "export const x = 1;").expect("write target");
+
+        let cwd = root.to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_editor_target_path(&cwd, "src/components/tableMapping/index.tsx").unwrap(),
+            target
+        );
+        assert_eq!(
+            resolve_editor_target_path(&cwd, "tableMapping/index.tsx").unwrap(),
+            target
+        );
+        assert_eq!(
+            resolve_editor_target_path(&cwd, &format!("file://{}", target.display())).unwrap(),
+            target
+        );
+        assert!(resolve_editor_target_path(&cwd, "missing.tsx").is_err());
+
+        assert_eq!(
+            idea_open_args(&target, Some(156), None),
+            vec!["--line".to_string(), "156".to_string(), target.to_string_lossy().into_owned()]
+        );
+        assert_eq!(
+            idea_open_args(&target, Some(156), Some(8)),
+            vec!["--line".to_string(), "156".to_string(), "--column".to_string(), "8".to_string(), target.to_string_lossy().into_owned()]
+        );
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     fn temp_test_dir(name: &str) -> PathBuf {
