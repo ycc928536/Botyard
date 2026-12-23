@@ -1,6 +1,9 @@
 export * from "./botItems.js";
 export * from "./botMemory.js";
 export * from "./memorySearch.js";
+export * from "./skills.js";
+export * from "./bundledSkills.js";
+import { BUNDLED_SKILL_IDS, isBundledSkillId } from "./bundledSkills.js";
 export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 
@@ -13,7 +16,13 @@ export type PermissionMode =
   | "auto"
   | "bypassPermissions";
 
+/** A pasted image for this turn; optional ones (from earlier messages) are skipped when unusable. */
+export type ChatImage = { path: string; optional?: boolean };
+/** Starts every message about an image that could not be read, so it is not mistaken for a model failure. */
+export const IMAGE_READ_ERROR = "图片读取失败：";
+
 export type ClaudeTurnRequest = {
+  images?: ChatImage[];
   id?: string;
   prompt: string;
   cwd?: string;
@@ -56,6 +65,8 @@ export type ClaudeTurnRequest = {
   taskBudget?: { total: number };
   plugins?: JsonValue[];
   skills?: string[] | "all";
+  /** Ids of skills shipped with the app; never paths. */
+  bundledSkills?: string[];
   settings?: JsonValue | string;
   managedSettings?: JsonValue;
   settingSources?: string[];
@@ -91,6 +102,8 @@ export type ClaudeSessionStartEvent = {
 
 export type ClaudeTextDeltaEvent = {
   type: "text_delta";
+  /** Set when the text comes from a sub-agent: the tool call that spawned it. */
+  parentToolUseId?: string;
   sessionId?: string;
   text: string;
 };
@@ -118,7 +131,8 @@ export type ClaudeToolStopEvent = {
   isError?: boolean;
 };
 
-export type ContextUsage = { totalTokens: number; maxTokens: number; model: string };
+export type ContextCategory = { name: string; tokens: number; deferred?: boolean };
+export type ContextUsage = { totalTokens: number; maxTokens: number; model: string; categories?: ContextCategory[] };
 
 export type ClaudeResultEvent = {
   contextUsage?: ContextUsage;
@@ -181,7 +195,9 @@ export type RunControlAction =
   | "set_max_thinking_tokens"
   | "rewind_preview"
   | "rewind_apply"
-  | "inspect";
+  | "inspect"
+  | "list_skills"
+  | "skill_market";
 
 /** JSON-safe summary returned by a checkpoint rewind preview. */
 export type CheckpointPreview = {
@@ -231,6 +247,8 @@ const runControlActions = new Set<RunControlAction>([
   "rewind_preview",
   "rewind_apply",
   "inspect",
+  "list_skills",
+  "skill_market",
 ]);
 
 const permissionModes = new Set<PermissionMode>([
@@ -311,6 +329,8 @@ export function isClaudeTurnRequest(value: unknown): value is ClaudeTurnRequest 
   return hasOptionalFields(value, {
     id: hasStringValue,
     cwd: hasStringValue,
+    images: (field) => Array.isArray(field) && field.every(item => isRecord(item) && typeof item.path === "string" &&
+      (item.optional === undefined || typeof item.optional === "boolean")),
     botHome: hasStringValue,
     botProject: hasStringValue,
     sessionId: hasStringValue,
@@ -346,6 +366,7 @@ export function isClaudeTurnRequest(value: unknown): value is ClaudeTurnRequest 
     taskBudget: (field) => isRecord(field) && isFiniteNumber(field.total),
     plugins: (field) => Array.isArray(field) && field.every((item) => isJsonValue(item)),
     skills: (field) => field === "all" || isStringArray(field),
+    bundledSkills: (field) => Array.isArray(field) && field.length <= BUNDLED_SKILL_IDS.length && field.every(isBundledSkillId),
     settings: isJsonValue,
     managedSettings: isJsonValue,
     settingSources: isStringArray,
