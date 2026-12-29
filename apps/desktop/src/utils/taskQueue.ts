@@ -1,3 +1,8 @@
+// Turns share session state within a thread. A project directory can host many sessions.
+export function taskQueueKey(task: { threadId: string } | undefined, id: string) {
+  return task ? `thread:${task.threadId}` : `missing:${id}`;
+}
+
 type QueuedTask<T> = {
   item: T;
   resolve: () => void;

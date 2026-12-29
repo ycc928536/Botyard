@@ -1,7 +1,10 @@
 import type { Team } from "../utils/team";
+import type { AppearanceTheme } from "../appearanceThemes";
 import type { PermissionMode } from "@app/protocol";
 
 export type ApprovalState = "pending" | "approved" | "reverted";
+
+export type Runtime = "sdk" | "codex";
 
 export type RunStatus = "idle" | "queued" | "running" | "complete" | "error" | "cancelled";
 
@@ -39,7 +42,7 @@ export type ThreadItem = {
   projectId?: string;
   team?: Team;
   contextStart?: string;
-  runtime?: "sdk" | "codex";
+  runtime?: Runtime;
   botId?: string;
   /** A bot's main chat: listed under "Bots" instead of its project. */
   botMain?: boolean;
@@ -112,6 +115,8 @@ export type TranscriptItem = {
   author?: string;
   /** Bot that produced this message; resolves its emoji avatar. Absent on older messages. */
   botId?: string;
+  /** Optional model/profile/effort metadata shown quietly in the turn heading. */
+  meta?: { profile?: string; effort?: string };
   id: string;
   text: string;
   contextReferences?: string[];
@@ -144,14 +149,17 @@ export type GitFilePatch = {
 export type ModelProfile = {
   id: string;
   name: string;
+  /** The model in use. */
   model: string;
+  /** Models of this endpoint kept for switching without re-entering its address and key. */
+  models?: string[];
   fallbackModel: string;
   failoverId?: string;
   baseUrl: string;
   apiKey: string;
 };
 
-export type AppearanceTheme = "forest" | "mint" | "honey" | "parchment" | "gray" | "ocean" | "lavender" | "sakura" | "bean" | "cream";
+export type { AppearanceTheme };
 export type AppearanceColorMode = "light" | "dark" | "system";
 export type AppearanceFontFamily = string;
 
@@ -218,6 +226,8 @@ export type RunSettings = {
   toolConfig: string;
   planModeInstructions: string;
   sdkOptionsJson: string;
+  /** This load attempt couldn't read the keychain, so an empty apiKey here may just be unread, not cleared. */
+  secretsUnavailable?: boolean;
 };
 
 export type RunSettingsUpdater = RunSettings | ((settings: RunSettings) => RunSettings);
@@ -265,7 +275,17 @@ export type RunState = {
   /** When the current run reported its session; drives the elapsed-time label. */
   runStartedAt?: number;
   /** Totals of the last finished run, shown as its closing summary. */
-  lastRun?: { durationMs: number; tools: number; files: number; failed: boolean };
+  lastRun?: {
+    durationMs: number;
+    tools: number;
+    files: number;
+    failed: boolean;
+    finishedAt?: number;
+    tokens?: number;
+    /** Marks `tokens` as this turn's real consumption; absent means an old, pre-turn-tracking value (context occupancy, not consumption) that must never be treated as real usage. */
+    tokensBasis?: "turn";
+    contextPct?: number;
+  };
 };
 
 export type WorkspaceState = {

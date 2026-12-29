@@ -1,3 +1,4 @@
+export { riskyCommand } from "./riskyCommand.js";
 export * from "./botItems.js";
 export * from "./botMemory.js";
 export * from "./memorySearch.js";
@@ -6,6 +7,18 @@ export * from "./bundledSkills.js";
 import { BUNDLED_SKILL_IDS, isBundledSkillId } from "./bundledSkills.js";
 export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
+
+// Raw JSON is untrusted on both sides of the desktop/sidecar boundary.
+// Only pass options that cannot select credentials, sessions, tools or executables.
+const rawSdkKeys = new Set([
+  "thinking", "sandbox", "effort", "maxThinkingTokens", "maxBudgetUsd", "taskBudget",
+  "betas", "strictMcpConfig", "forwardSubagentText", "agentProgressSummaries",
+  "debug", "includeHookEvents", "promptSuggestions", "outputFormat"
+]);
+
+export function filterRawSdkOptions(raw: Record<string, JsonValue> = {}) {
+  return Object.fromEntries(Object.entries(raw).filter(([key]) => rawSdkKeys.has(key)));
+}
 
 /** Canonical set of permission modes shared across the desktop UI and the sidecar. */
 export type PermissionMode =
@@ -144,6 +157,8 @@ export type ClaudeResultEvent = {
   durationMs?: number;
   totalCostUsd?: number;
   usage?: JsonValue;
+  /** Claude Agent SDK's `modelUsage`: cumulative token totals per model for this `query()` call, continuing a resumed session's prior total rather than starting at zero. */
+  modelUsage?: JsonValue;
 };
 
 export type ClaudeErrorEvent = {

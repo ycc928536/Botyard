@@ -1,3 +1,4 @@
+import type { JsonValue } from "@app/protocol";
 import type { AgentEvent } from "./agentClient";
 
 /**
@@ -22,8 +23,10 @@ export function codexEventsFromLine(line: string): AgentEvent[] {
     case "item.updated":
     case "item.completed":
       return itemEvents(event.item, String(event.type));
-    case "turn.completed":
-      return [{ type: "result", subtype: "success" }];
+    case "turn.completed": {
+      const usage = event.usage;
+      return [{ type: "result", subtype: "success", ...(usage && typeof usage === "object" && !Array.isArray(usage) ? { usage: usage as JsonValue } : {}) }];
+    }
     case "turn.failed":
       return [{ type: "error", message: failureMessage(event.error) }];
     case "error":

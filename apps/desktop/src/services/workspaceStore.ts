@@ -132,10 +132,17 @@ export async function loadWorkspaceState(defaults: WorkspaceState): Promise<Work
   try {
     const state = await invoke<Partial<WorkspaceState> | null>("load_workspace_state");
     return state ? normalizeWorkspaceState(state, defaults) : loadWorkspaceStateFallback(defaults);
-  } catch {
+  } catch (error) {
+    // Showing defaults here would soon save them over the conversations that could not be read.
+    if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
+      throw Error("无法读取聊天记录。", { cause: error });
+    }
     return loadWorkspaceStateFallback(defaults);
   }
 }
+
+/** What the database already holds, so a save only sends the conversations that changed. */
+let savedRuns = new Map<string, RunState>();
 
 export async function persistWorkspaceState(state: WorkspaceState): Promise<void> {
   // Live inspector events and the in-flight approval's raw input/queue are transient and process-local.
@@ -158,7 +165,11 @@ export async function persistWorkspaceState(state: WorkspaceState): Promise<void
     )
   };
   try {
-    await invoke("save_workspace_state", { state: persisted });
+    const { runStateByThread, ...base } = persisted;
+    const current = new Map(Object.entries(state.runStateByThread));
+    const changed = Object.fromEntries(Object.entries(runStateByThread).filter(([id]) => savedRuns.get(id) !== current.get(id)));
+    await invoke("save_workspace_state", { state: base, changed, threadIds: [...current.keys()] });
+    savedRuns = current;
   } catch (error) {
     // A stale SQLite queue would shadow the fallback on desktop and replay the task.
     if (typeof window!=="undefined" && window.__TAURI_INTERNALS__) {
@@ -215,7 +226,7 @@ function normalizeThreads(value: unknown): ThreadItem[] {
       ...(typeof record.groupId === "string" && record.groupId.trim() ? { groupId: record.groupId } : {}),
       ...(typeof record.projectId === "string" && record.projectId.trim() ? { projectId: record.projectId } : {}),
       ...(typeof record.contextStart === "string" ? { contextStart: record.contextStart } : {}),
-      ...(record.runtime === "codex" ? { runtime: "codex" as const } : {}),
+      ...(record.runtime === "codex" ? { runtime: record.runtime } : {}),
       ...(typeof record.botId === "string" && record.botId ? { botId: record.botId } : {}),
       ...(record.botMain === true && typeof record.botId === "string" && record.botId ? { botMain: true } : {}),
       ...(typeof record.cwd === "string" ? { cwd: record.cwd } : {}),
@@ -311,9 +322,22 @@ function normalizeTranscript(value: unknown): TranscriptItem[] {
         : undefined,
       tool: record.tone === "tool" ? normalizeToolCall(record.tool) : undefined,
       approval: normalizeApprovalRecord(record.approval),
-      ...(record.subagent === true && { subagent: true as const })
+      ...(record.subagent === true && { subagent: true as const }),
+      ...(normalizeTranscriptMeta(record.meta) ? { meta: normalizeTranscriptMeta(record.meta) } : {})
     }];
   });
+}
+
+function normalizeTranscriptMeta(value: unknown): TranscriptItem["meta"] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (record.profile !== undefined && typeof record.profile !== "string") return undefined;
+  if (record.effort !== undefined && typeof record.effort !== "string") return undefined;
+  if (record.profile === undefined && record.effort === undefined) return undefined;
+  return {
+    ...(typeof record.profile === "string" ? { profile: record.profile } : {}),
+    ...(typeof record.effort === "string" ? { effort: record.effort } : {})
+  };
 }
 
 function normalizeApprovalRecord(value: unknown): ApprovalRecord | undefined {
@@ -336,12 +360,20 @@ function normalizeApprovalDecision(value: unknown): ApprovalDecision | undefined
 function normalizeLastRun(value: unknown): RunState["lastRun"] {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
-  const { durationMs, tools, files, failed } = record;
+  const { durationMs, tools, files, failed, finishedAt, tokens, tokensBasis, contextPct } = record;
   if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) return undefined;
   if (typeof tools !== "number" || !Number.isFinite(tools) || tools < 0) return undefined;
   if (typeof files !== "number" || !Number.isFinite(files) || files < 0) return undefined;
   if (typeof failed !== "boolean") return undefined;
-  return { durationMs, tools, files, failed };
+  // A persisted `tokens` with no `tokensBasis: "turn"` alongside it predates turn-consumption
+  // tracking and is context occupancy, not this run's real consumption — never surface it as tokens.
+  const hasTurnTokens = tokensBasis === "turn" && typeof tokens === "number" && Number.isFinite(tokens) && tokens >= 0;
+  return {
+    durationMs, tools, files, failed,
+    ...(typeof finishedAt === "number" && Number.isFinite(finishedAt) && finishedAt >= 0 ? { finishedAt } : {}),
+    ...(hasTurnTokens ? { tokens, tokensBasis: "turn" as const } : {}),
+    ...(typeof contextPct === "number" && Number.isFinite(contextPct) && contextPct >= 0 ? { contextPct } : {})
+  };
 }
 
 function emptyRunState(): RunState {

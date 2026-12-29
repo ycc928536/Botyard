@@ -99,6 +99,42 @@ describe("workspace store", () => {
     expect(invalidFailed.runStateByThread[thread].lastRun).toBeUndefined();
   });
 
+  it("keeps lastRun's optional tokens, contextPct and finishedAt across a reload", () => {
+    const thread = defaultWorkspaceState.activeThreadId;
+    const run = defaultWorkspaceState.runStateByThread[thread];
+    const restored = normalizeWorkspaceState({ runStateByThread: { [thread]: {
+      ...run, lastRun: { durationMs: 1200, tools: 3, files: 1, failed: false, tokens: 4200, tokensBasis: "turn", contextPct: 37, finishedAt: 1700000000000 }
+    } } }, defaultWorkspaceState);
+    expect(restored.runStateByThread[thread].lastRun).toEqual({
+      durationMs: 1200, tools: 3, files: 1, failed: false, tokens: 4200, tokensBasis: "turn", contextPct: 37, finishedAt: 1700000000000
+    });
+  });
+
+  it("drops a persisted lastRun.tokens that has no tokensBasis, since it predates turn-consumption tracking and is context occupancy, not real usage", () => {
+    const thread = defaultWorkspaceState.activeThreadId;
+    const run = defaultWorkspaceState.runStateByThread[thread];
+    const restored = normalizeWorkspaceState({ runStateByThread: { [thread]: {
+      ...run, lastRun: { durationMs: 1200, tools: 3, files: 1, failed: false, tokens: 90_000, contextPct: 37, finishedAt: 1700000000000 }
+    } } }, defaultWorkspaceState);
+    expect(restored.runStateByThread[thread].lastRun).toEqual({
+      durationMs: 1200, tools: 3, files: 1, failed: false, contextPct: 37, finishedAt: 1700000000000
+    });
+  });
+
+  it("preserves a transcript message's model/profile/effort meta across a reload", () => {
+    const thread = defaultWorkspaceState.activeThreadId;
+    const run = defaultWorkspaceState.runStateByThread[thread];
+    const restored = normalizeWorkspaceState({ runStateByThread: { [thread]: {
+      ...run, transcript: [{ id: "a", text: "done", meta: { profile: "sonnet", effort: "high" } }]
+    } } }, defaultWorkspaceState);
+    expect(restored.runStateByThread[thread].transcript[0].meta).toEqual({ profile: "sonnet", effort: "high" });
+
+    const malformed = normalizeWorkspaceState({ runStateByThread: { [thread]: {
+      ...run, transcript: [{ id: "a", text: "done", meta: { profile: 7, effort: "high" } }]
+    } } } as unknown as Partial<WorkspaceState>, defaultWorkspaceState);
+    expect(malformed.runStateByThread[thread].transcript[0].meta).toBeUndefined();
+  });
+
   it("never restores session-local pending-approval fields from saved state", () => {
     const thread = defaultWorkspaceState.activeThreadId;
     const run = defaultWorkspaceState.runStateByThread[thread];
@@ -160,9 +196,38 @@ describe("workspace store", () => {
 
     await persistWorkspaceState(defaultWorkspaceState);
 
+    const { runStateByThread, ...state } = defaultWorkspaceState;
     expect(invokeMock).toHaveBeenCalledWith("save_workspace_state", {
-      state: defaultWorkspaceState
+      state, changed: runStateByThread, threadIds: Object.keys(runStateByThread)
     });
+  });
+
+  it("sends only the conversations that changed since the last successful save", async () => {
+    const run = (text: string) => ({ ...Object.values(defaultWorkspaceState.runStateByThread)[0], transcript: [{ id: "m", text }] });
+    const first = { ...defaultWorkspaceState, runStateByThread: { a: run("a1"), b: run("b1") } };
+    const second = { ...first, runStateByThread: { ...first.runStateByThread, a: run("a2") } };
+    const third = { ...second, runStateByThread: { a: second.runStateByThread.a } };
+    const sent = () => { const args = invokeMock.mock.calls.at(-1)![1] as { changed: object; threadIds: string[] }; return [Object.keys(args.changed), args.threadIds]; };
+
+    invokeMock.mockResolvedValue(null);
+    await persistWorkspaceState(first);
+    expect(sent()).toEqual([["a", "b"], ["a", "b"]]);
+    invokeMock.mockRejectedValueOnce(new Error("disk full"));
+    await persistWorkspaceState(second);
+    expect(sent()).toEqual([["a"], ["a", "b"]]);
+    await persistWorkspaceState(second);
+    expect(sent()).toEqual([["a"], ["a", "b"]]);
+    await persistWorkspaceState(third);
+    expect(sent()).toEqual([[], ["a"]]);
+  });
+
+  it("reports an unreadable database on desktop instead of showing defaults", async () => {
+    const previous = window.__TAURI_INTERNALS__;
+    window.__TAURI_INTERNALS__ = {};
+    try {
+      invokeMock.mockRejectedValueOnce(new Error("database is locked"));
+      await expect(loadWorkspaceState(defaultWorkspaceState)).rejects.toThrow("无法读取聊天记录");
+    } finally { window.__TAURI_INTERNALS__ = previous; }
   });
 
   it("falls back to localStorage when Tauri commands are unavailable", async () => {
@@ -190,8 +255,8 @@ describe("workspace store", () => {
 
     await persistWorkspaceState(withPendingApproval);
 
-    const [, { state: persisted }] = invokeMock.mock.calls[0] as [string, { state: WorkspaceState }];
-    const persistedRun = persisted.runStateByThread[thread] as Record<string, unknown>;
+    const [, { changed: persisted }] = invokeMock.mock.calls[0] as [string, { changed: WorkspaceState["runStateByThread"] }];
+    const persistedRun = persisted[thread] as Record<string, unknown>;
     expect(persistedRun.pendingApprovalInput).toBeUndefined();
     expect(persistedRun.pendingApprovalDetails).toBeUndefined();
     expect(persistedRun.approvalQueue).toBeUndefined();
@@ -218,8 +283,8 @@ describe("workspace store", () => {
 
     await persistWorkspaceState(withPendingApproval);
 
-    const [, { state: persisted }] = invokeMock.mock.calls[0] as [string, { state: WorkspaceState }];
-    const persistedRun = persisted.runStateByThread[thread] as Record<string, unknown>;
+    const [, { changed: persisted }] = invokeMock.mock.calls[0] as [string, { changed: WorkspaceState["runStateByThread"] }];
+    const persistedRun = persisted[thread] as Record<string, unknown>;
     expect(persistedRun.pendingApprovalId).toBeUndefined();
     expect(persistedRun.pendingApprovalMessage).toBeUndefined();
     expect(persistedRun.pendingApprovalToolName).toBeUndefined();

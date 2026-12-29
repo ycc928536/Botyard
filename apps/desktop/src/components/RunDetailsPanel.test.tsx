@@ -14,11 +14,11 @@ describe("RunDetailsPanel", () => {
     };
     const runState = applyAgentEvent(state, { type: "error", message: "latest" });
     render(<RunDetailsPanel runState={runState} modelLabel="Claude" title="History" onClose={vi.fn()} />);
-    expect(screen.getByText(/仅保留最近/)).toHaveTextContent(String(RECENT_EVENT_LIMIT));
+    expect(screen.getByText(/只保留最近/)).toHaveTextContent(String(RECENT_EVENT_LIMIT));
     await user.click(screen.getByRole("button", { name: /错误 *15/ }));
-    expect(screen.getByText("15")).toBeInTheDocument();
-    expect(screen.getByText("显示 1 / 1")).toBeInTheDocument();
-    expect(screen.queryByText("显示更早事件")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "运行过程" })).getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.getByRole("listitem")).toHaveTextContent("latest");
+    expect(screen.queryByRole("button", { name: /显示更早/ })).not.toBeInTheDocument();
   });
 
   it("renders malformed persisted result events without crashing", () => {
@@ -47,25 +47,33 @@ describe("RunDetailsPanel", () => {
 
     const panel = screen.getByRole("complementary", { name: "运行详情" });
     expect(within(panel).getByText("Malformed events")).toBeInTheDocument();
-    expect(within(panel).getByText("显示 3 / 3")).toBeInTheDocument();
-    expect(within(panel).getAllByText("result")).toHaveLength(2);
-    expect(within(panel).getAllByText("unknown")).toHaveLength(1);
+    expect(within(panel).getAllByText("运行结束")).toHaveLength(2);
+    expect(within(panel).getByText("其他事件")).toBeInTheDocument();
   });
 
-  it("finds errors beyond the latest twelve events and restores the timeline", async () => {
+  it("reads as steps: names tools, merges streamed text and pages through older steps", async () => {
     const user = userEvent.setup();
+    const tools = Array.from({ length: 12 }, (_, i) => [
+      { type: "tool_start", toolUseId: "t" + i, name: "Read", input: { file_path: `src/${i}.ts` } },
+      { type: "tool_stop", toolUseId: "t" + i, isError: i === 11 }
+    ]).flat();
     const runState: RunState = {
-      transcript: [], changedFiles: [], approval: "pending", expandedFiles: false, status: "complete",
-      events: [{ type: "result", subtype: "error_max_turns" }, ...Array(12).fill({ type: "text_delta" })]
+      transcript: [], changedFiles: [], approval: "pending", expandedFiles: false, status: "error", error: "HTTP 502",
+      events: [{ type: "result", subtype: "error_max_turns" }, ...tools, ...Array(40).fill({ type: "text_delta", text: "x" })]
     };
-    render(<RunDetailsPanel runState={runState} modelLabel="Claude" title="History" onClose={vi.fn()} />);
-    expect(screen.queryByText(/error_max_turns/)).toBeNull();
-    await user.click(screen.getByText("错误"));
-    expect(screen.getByText("result · error_max_turns")).toBeInTheDocument();
-    expect(screen.queryByText("text_delta")).toBeNull();
-    await user.click(screen.getByText("事件"));
-    await user.click(screen.getByText("显示更早事件"));
-    expect(screen.getByText("显示 13 / 13")).toBeInTheDocument();
+    render(<RunDetailsPanel runState={runState} modelLabel="SDK · deepseek-chat" title="History" onClose={vi.fn()} />);
+    const rows = () => within(screen.getByRole("region", { name: "运行过程" })).getAllByRole("listitem");
+    expect(screen.getByText("HTTP 502")).toBeInTheDocument();
+    expect(rows()[0]).toHaveTextContent(/输出正文×40/);
+    expect(rows()[1]).toHaveTextContent("工具失败Read");
+    expect(rows()[2]).toHaveTextContent("Read · src/11.ts");
+    expect(rows()).toHaveLength(20);
+    expect(screen.queryByText("error_max_turns")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "显示更早的 6 条" }));
+    expect(rows()).toHaveLength(26);
+    await user.click(screen.getByRole("button", { name: "错误1" }));
+    expect(rows()).toHaveLength(1);
+    expect(screen.getByText("error_max_turns")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /审批/ })).toBeNull();
   });
-
 });

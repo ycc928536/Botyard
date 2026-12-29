@@ -196,6 +196,61 @@ describe("error messages", () => {
     expect(writeText).toHaveBeenCalledWith(raw);
     expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
   });
+
+  it("offers a secondary switch-model recovery button on failed turns", async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+    const onSwitchModelRetry = vi.fn();
+    render(
+      <TranscriptMessage
+        index={0}
+        message={{ id: "e2", text: "HTTP 503", tone: "error" }}
+        onRetry={onRetry}
+        onSwitchModelRetry={onSwitchModelRetry}
+        switchModelLabel="换模型继续"
+      />
+    );
+    await user.click(screen.getByRole("button", { name: "换模型继续" }));
+    expect(onSwitchModelRetry).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(onRetry).toHaveBeenCalledOnce();
+  });
+});
+
+it("displays assistant profile and effort metadata beside the author heading", () => {
+  render(
+    <TranscriptMessage
+      index={1}
+      message={{ id: "a-meta", author: "Claude Opus", text: "已完成", meta: { effort: "high", profile: "sssaicode" } }}
+    />
+  );
+  expect(screen.getByText("Claude Opus")).toBeVisible();
+  expect(screen.getByText("· high")).toBeVisible();
+  expect(screen.getByText("sssaicode")).toBeVisible();
+});
+
+it("exposes a direct fork button on assistant replies", () => {
+  const onFork = vi.fn();
+  render(<TranscriptMessage index={4} message={{ id: "a-fork", text: "方案 A" }} onFork={onFork} />);
+  fireEvent.click(screen.getByRole("button", { name: "从这里分支" }));
+  expect(onFork).toHaveBeenCalledWith(4);
+});
+
+it("previews closed html and svg code blocks inline and explains non-git repository errors", () => {
+  const { container, rerender } = render(
+    <TranscriptMessage index={0} message={{ id: "h1", text: "```html\n<h1>Hello</h1>\n```" }} />
+  );
+  fireEvent.click(screen.getByRole("button", { name: "预览" }));
+  const iframe = container.querySelector("iframe.snippet-preview-iframe");
+  expect(iframe).not.toBeNull();
+  expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+
+  rerender(<TranscriptMessage index={1} message={{ id: "s1", text: "```svg\n<svg></svg>\n```" }} />);
+  fireEvent.click(screen.getByRole("button", { name: "预览" }));
+  expect(container.querySelector("img.snippet-preview-svg")).not.toBeNull();
+
+  rerender(<TranscriptMessage index={2} message={{ id: "ng1", tone: "error", text: "fatal: not a git repository (or any of the parent directories): .git" }} />);
+  expect(screen.getByText("当前目录不是 Git 仓库")).toBeVisible();
 });
 
 describe("approval records", () => {

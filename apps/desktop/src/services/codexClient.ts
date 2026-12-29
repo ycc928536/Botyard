@@ -50,10 +50,17 @@ export function createCodexClient(deps: { invoke?: Invoke; listen?: Listen } = {
       let unlisten: (() => void) | undefined;
       let finished = false;
       let failure: string | undefined;
+      // A `result` event carries no session id of its own, but usage accounting needs one to key
+      // snapshots on (and to tell a retried-fresh session apart from the one it replaced), so the
+      // most recently seen `session_start` (thread id) is attached to it here.
+      let currentThreadId: string | undefined;
 
       try {
         unlisten = await subscribe<string>("codex://event/" + runId, event => {
-          for (const mapped of codexEventsFromLine(event.payload)) queue.push(mapped);
+          for (const mapped of codexEventsFromLine(event.payload)) {
+            if (mapped.type === "session_start") currentThreadId = mapped.sessionId;
+            queue.push(mapped.type === "result" && currentThreadId ? { ...mapped, sessionId: currentThreadId } : mapped);
+          }
           wake?.();
         });
         const start = (resumeSessionId?: string) => call("run_codex_stream", {

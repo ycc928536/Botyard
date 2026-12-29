@@ -2,27 +2,71 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import "./agentPicker.css";
 
-export type Runtime = "sdk" | "codex";
+import type { Runtime } from "../types/app";
 
-export function AgentPicker({ value, onChange, standalone, disabled }: {
+export function ClaudeAgentIcon() {
+  return (
+    <svg className="agent-glyph agent-glyph-claude" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M12 2.5v19M4.2 7.2l15.6 9.6M19.8 7.2L4.2 16.8M7.2 4.2l9.6 15.6M16.8 4.2l-9.6 15.6" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function CodexAgentIcon() {
+  return (
+    <svg className="agent-glyph agent-glyph-codex" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="8.2" stroke="currentColor" strokeWidth="1.6" />
+      <path d="M12 4v16M5.1 8l13.8 8M18.9 8L5.1 16" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+      <circle cx="12" cy="12" r="2.7" fill="var(--surface-bg)" stroke="currentColor" strokeWidth="1.4" />
+    </svg>
+  );
+}
+
+export function AgentPicker({
+  value,
+  onChange,
+  standalone,
+  disabled,
+  variant = "tabs",
+  sdkBadge = "API key"
+}: {
   value: Runtime;
   onChange: (value: Runtime) => void;
   standalone: boolean;
+  team?: boolean;
   disabled: boolean;
+  variant?: "tabs" | "sidebar";
+  sdkBadge?: string;
 }) {
-  const [status, setStatus] = useState("检测中");
+  const [codexStatus, setCodexStatus] = useState("检测中");
   useEffect(() => {
     if (standalone) return;
     let active = true;
     void invoke<string[]>("detect_agent_clis").then(list => {
-      if (active) setStatus(list?.includes("codex") ? "" : "未安装");
-    }).catch(() => { if (active) setStatus("检测失败"); });
+      if (!active) return;
+      setCodexStatus(list?.includes("codex") ? "" : "未安装");
+    }).catch(() => { if (active) setCodexStatus("检测失败"); });
     return () => { active = false; };
   }, [standalone]);
-  return <div role="group" aria-label="运行方式" className="runtime-tabs">
-    <button disabled={disabled} aria-pressed={value === "sdk"} onClick={() => onChange("sdk")}>Claude SDK</button>
-    <button disabled={disabled || standalone || !!status} aria-pressed={value === "codex"} onClick={() => onChange("codex")}>
-      Codex CLI{standalone ? " · 需关联项目" : status && " · " + status}
-    </button>
-  </div>;
+
+  const sidebar = variant === "sidebar";
+  const codexDisabled = disabled || standalone || !!codexStatus;
+  const codexSuffix = standalone ? " · 需关联项目" : codexStatus ? " · " + codexStatus : "";
+
+  return (
+    <div role="group" aria-label="运行方式" className={sidebar ? "runtime-tabs runtime-sidebar-list" : "runtime-tabs"}>
+      <button type="button" disabled={disabled} aria-pressed={value === "sdk"} onClick={() => onChange("sdk")}>
+        {sidebar && <ClaudeAgentIcon />}
+        <span className="agent-label">Claude SDK</span>
+        {sidebar && <span className="agent-badge" aria-hidden="true">{sdkBadge}</span>}
+      </button>
+      <button type="button" disabled={codexDisabled} aria-pressed={value === "codex"} onClick={() => onChange("codex")}>
+        {sidebar && <CodexAgentIcon />}
+        <span className="agent-label">
+          Codex CLI{codexSuffix && <span className="agent-suffix">{codexSuffix}</span>}
+        </span>
+        {sidebar && !codexSuffix && <span className="agent-badge" aria-hidden="true">本机账号</span>}
+      </button>
+    </div>
+  );
 }

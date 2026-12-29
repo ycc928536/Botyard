@@ -1,6 +1,6 @@
 import type { Bot } from "./bots";
 import type { AgentSubmitRequest } from "../services/agentClient";
-import type { RunSettings } from "../types/app";
+import type { RunSettings, Runtime } from "../types/app";
 import { activeModelProfile } from "./misc";
 import { mcpServersForSdk } from "./mcp";
 
@@ -32,12 +32,12 @@ export function cleanPolicy(value: unknown): BotPolicy | undefined {
   return Object.keys(p).length ? p : undefined;
 }
 
-export function botRuntime(bot: Bot | undefined, fallback: "sdk" | "codex" = "sdk") {
+export function botRuntime(bot: Bot | undefined, fallback: Runtime = "sdk"): Runtime {
   return bot?.noTools ? "sdk" : bot?.policy?.runtime ?? (bot?.policy?.profileId ? "sdk" : fallback);
 }
 
 export function configureBotTurn(bot: Bot, input: AgentSubmitRequest, settings: RunSettings,
-  codex: boolean, defaults: {codexModel?:string; codexEffort?:string}, readOnly = false): AgentSubmitRequest {
+  engine: Runtime, defaults: {codexModel?:string; codexEffort?:string}, readOnly = false): AgentSubmitRequest {
   const p = bot.policy ?? {};
   const r = {...input};
   if (p.inputLimit && r.prompt.length + (r.systemPrompt?.length ?? 0) > p.inputLimit)
@@ -59,14 +59,14 @@ export function configureBotTurn(bot: Bot, input: AgentSubmitRequest, settings: 
     r.agent = undefined;
   }
   if (p.runtime || p.profileId || p.inputLimit || p.access || p.servers) r.sessionId = undefined;
-  if (codex) {
+  if (engine === "codex") {
     if (!r.cwd) throw new Error(bot.name + " 使用 Codex CLI，需要先关联项目。");
     if (p.usd) throw new Error(bot.name + " 的美元预算只支持 Claude SDK，请调整配置。");
-    r.model = p.codexModel || defaults.codexModel || undefined;
-    r.effort = p.effort || defaults.codexEffort || undefined;
     r.apiKey = r.baseUrl = r.fallbackModel = undefined;
     r.mcpServers = {};
     r.botHome = undefined;
+    r.model = p.codexModel || defaults.codexModel || undefined;
+    r.effort = p.effort || defaults.codexEffort || undefined;
     return r;
   }
   const profile = p.profileId ? settings.modelProfiles.find(x => x.id === p.profileId) : activeModelProfile(settings);

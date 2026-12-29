@@ -10,6 +10,8 @@ import { CheckIcon, ChevronDownIcon, PlusIcon, SparkleIcon, XIcon } from "./Icon
 import "./botPicker.css";
 
 export type BotPickerProps = {
+  label?: string;
+  createOnly?: boolean;
   bots: Bot[];
   activeId: string;
   onSelect: (id: string) => void;
@@ -22,7 +24,7 @@ export type BotPickerProps = {
   needsYou?: Record<string, number>;
 };
 
-export function BotPicker({ bots, activeId, onSelect, onSave, disabled, client, skillsMode, needsYou, onSettings }: BotPickerProps) {
+export function BotPicker({ createOnly, bots, activeId, label, onSelect, onSave, disabled, client, skillsMode, needsYou, onSettings }: BotPickerProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState<Bot | null>(null);
   const [error, setError] = useState("");
@@ -33,6 +35,10 @@ export function BotPicker({ bots, activeId, onSelect, onSave, disabled, client, 
   function edit(bot: Bot | null) {
     setError("");
     setDraft(bot);
+  }
+
+  function createDraft() {
+    edit({ id: "", name: "", instructions: "", memory: "", firstRunDone: false });
   }
 
   async function persist(change: () => void | Promise<void>) {
@@ -50,17 +56,20 @@ export function BotPicker({ bots, activeId, onSelect, onSave, disabled, client, 
 
   return (
     <>
-      <button type="button" className="bot-trigger" disabled={disabled} aria-haspopup="dialog"
+      {createOnly ? <button type="button" className="sidebar-action-btn" aria-haspopup="dialog"
+        onClick={() => { createDraft(); dialog.current?.showModal(); }}>
+        <PlusIcon size={15} />新建 Bot
+      </button> : <button type="button" className="bot-trigger" disabled={disabled} aria-haspopup="dialog"
         title="切换或管理 Bot" aria-label={`切换 Bot，当前为${active?.name ?? "默认助手"}`}
         onClick={() => { edit(null); dialog.current?.showModal(); }}>
-        <SparkleIcon size={14} /><span>{active?.name ?? "Bot"}</span><ChevronDownIcon size={12} />
-      </button>
+        <SparkleIcon size={15} /><span>{label ?? active?.name ?? "Bot"}</span>{!label && <ChevronDownIcon size={12} />}
+      </button>}
       <dialog ref={dialog} className="bot-picker" aria-label="管理 Bot"
         onClick={event => {
           if (event.target === dialog.current) dialog.current?.close();
         }}
         onCancel={event => {
-          if (draft) {
+          if (draft && !createOnly) {
             event.preventDefault();
             edit(null);
           }
@@ -91,7 +100,7 @@ export function BotPicker({ bots, activeId, onSelect, onSave, disabled, client, 
                     onClick={() => { dialog.current?.close(); onSettings(bot.id); }}>设置</button>
                 </div>
               ))}
-              <button type="button" className="bot-create" onClick={() => edit({ id: "", name: "", instructions: "", memory: "", firstRunDone: false })}>
+              <button type="button" className="bot-create" onClick={createDraft}>
                 <PlusIcon size={15} />新建 Bot
               </button>
             </div>
@@ -122,7 +131,7 @@ export function BotPicker({ bots, activeId, onSelect, onSave, disabled, client, 
                 {error && <span role="alert">{error}</span>}
               </div>
               <div className="bot-actions">
-                <button type="button" onClick={() => edit(null)}>返回</button>
+                <button type="button" onClick={() => createOnly ? dialog.current?.close() : edit(null)}>{createOnly ? "取消" : "返回"}</button>
                 <button type="submit" className="bot-primary" disabled={disabled || !name || duplicate || !draft.instructions.trim()}>保存并使用</button>
               </div>
             </form>

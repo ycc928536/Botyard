@@ -1,24 +1,15 @@
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 
 pub type RunSettings = Value;
 
 const REDACTED_ENV_VALUE: &str = "[redacted]";
-const AUDIT_PAYLOAD_LIMIT: usize = 20_000;
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct AuditRecord {
-    pub id: String,
-    pub run_id: String,
-    pub thread_id: String,
-    pub event_type: String,
-    pub created_at: i64,
-    pub payload: Value,
-}
 
 pub fn sanitize_run_settings(mut settings: RunSettings) -> RunSettings {
+    // Derived from this load attempt only; never persisted.
+    if let Some(object) = settings.as_object_mut() {
+        object.remove("secretsUnavailable");
+    }
     if let Some(profiles) = settings.get_mut("modelProfiles").and_then(Value::as_array_mut) {
         for profile in profiles {
             if let Some(profile) = profile.as_object_mut() {
@@ -175,8 +166,21 @@ fn read_mcp_secrets(store: &dyn SecretStore) -> Result<McpSecrets, String> {
 
 /// Rebuilds the MCP secret bundle from what is being saved, so removed servers and keys
 /// are forgotten. A `[redacted]` value means "unchanged" and keeps what was stored.
+///
+/// If the existing bundle cannot be read, nothing is written or deleted: a `[redacted]`
+/// placeholder can't be resolved, but a literal value the user just typed is never silently
+/// dropped, so that case is the only one reported back as an error.
 fn save_mcp_secrets(settings: &RunSettings, store: &dyn SecretStore) -> Result<(), String> {
-    let previous = read_mcp_secrets(store)?;
+    let entered_a_new_secret = settings.get("mcpServers").and_then(Value::as_array).into_iter().flatten()
+        .any(|server| server.get("env").and_then(Value::as_str).unwrap_or("").lines().any(|line| {
+            let Some((key, value)) = line.split_once('=') else { return false };
+            let key = key.trim();
+            !key.is_empty() && !value.trim().is_empty() && is_secret_mcp_env(key, value) && value.trim() != REDACTED_ENV_VALUE
+        }));
+    let previous = match read_mcp_secrets(store) {
+        Ok(previous) => previous,
+        Err(error) => return if entered_a_new_secret { Err(error) } else { Ok(()) },
+    };
     let mut next = McpSecrets::new();
     for server in settings.get("mcpServers").and_then(Value::as_array).into_iter().flatten() {
         let Some(id) = server.get("id").and_then(Value::as_str) else { continue };
@@ -203,15 +207,20 @@ fn save_mcp_secrets(settings: &RunSettings, store: &dyn SecretStore) -> Result<(
     store.set(MCP_ENV_ACCOUNT, &serialized)
 }
 
-fn restore_mcp_secrets(settings: &mut RunSettings, store: &dyn SecretStore) {
-    let Some(servers) = settings.get_mut("mcpServers").and_then(Value::as_array_mut) else { return };
+/// Substitutes real values back in for `[redacted]` placeholders, so the user can see and
+/// edit them. Returns whether a needed keychain read failed (an absent entry is not a failure).
+fn restore_mcp_secrets(settings: &mut RunSettings, store: &dyn SecretStore) -> bool {
+    let Some(servers) = settings.get_mut("mcpServers").and_then(Value::as_array_mut) else { return false };
     let has_placeholder = |server: &Value| {
         server.get("env").and_then(Value::as_str).is_some_and(|env| env.contains(REDACTED_ENV_VALUE))
     };
     if !servers.iter().any(has_placeholder) {
-        return;
+        return false;
     }
-    let Ok(secrets) = read_mcp_secrets(store) else { return };
+    let secrets = match read_mcp_secrets(store) {
+        Ok(secrets) => secrets,
+        Err(_) => return true,
+    };
     for server in servers {
         let Some(server) = server.as_object_mut() else { continue };
         let Some(keys) = server.get("id").and_then(Value::as_str).and_then(|id| secrets.get(id)) else { continue };
@@ -229,15 +238,23 @@ fn restore_mcp_secrets(settings: &mut RunSettings, store: &dyn SecretStore) {
             .join("\n");
         server.insert("env".to_string(), Value::String(restored));
     }
+    false
 }
 
 /// Moves all profile apiKeys into a single secret-store bundle (removing it when empty),
 /// then saves the settings without keys.
+///
+/// When `secretsUnavailable` is set on `settings` (the load that produced it couldn't read the
+/// keychain), an empty apiKey is never trusted as "the user cleared it" — it may just be a key
+/// that never loaded. The existing bundle is read and merged with whatever non-empty keys were
+/// just entered, instead of being replaced or deleted; if that read also fails, nothing is
+/// written, and the only error is one where a newly entered key could not be saved anywhere.
 pub fn save_run_settings_with_secrets(
     path: impl AsRef<Path>,
     settings: RunSettings,
     store: &dyn SecretStore,
 ) -> Result<(), String> {
+    let secrets_unavailable = settings.get("secretsUnavailable").and_then(Value::as_bool).unwrap_or(false);
     let mut keys = std::collections::BTreeMap::<String, String>::new();
     if let Some(profiles) = settings.get("modelProfiles").and_then(Value::as_array) {
         for profile in profiles {
@@ -249,7 +266,25 @@ pub fn save_run_settings_with_secrets(
         }
     }
 
-    let secret_error = if keys.is_empty() {
+    let secret_error = if secrets_unavailable {
+        match store.get(PROFILES_BUNDLE_ACCOUNT) {
+            Ok(existing) => {
+                let mut merged: std::collections::BTreeMap<String, String> = existing
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .unwrap_or_default();
+                merged.extend(keys.clone());
+                if merged.is_empty() {
+                    None
+                } else {
+                    match serde_json::to_string(&merged) {
+                        Ok(serialized) => store.set(PROFILES_BUNDLE_ACCOUNT, &serialized).err(),
+                        Err(error) => Some(error.to_string()),
+                    }
+                }
+            }
+            Err(error) => if keys.is_empty() { None } else { Some(error) },
+        }
+    } else if keys.is_empty() {
         // Also drop any legacy per-profile entries so the load-time fallback cannot revive them.
         let mut error = store.delete(PROFILES_BUNDLE_ACCOUNT).err();
         if let Some(profiles) = settings.get("modelProfiles").and_then(Value::as_array) {
@@ -278,6 +313,11 @@ pub fn save_run_settings_with_secrets(
 
 /// Loads settings and fills each profile's apiKey back in from the single secret-store bundle.
 /// On first run after upgrade, migrates legacy per-profile entries into the bundle.
+///
+/// If any needed keychain read fails (the bundle, a legacy per-profile entry, or an MCP secret —
+/// an absent entry is not a failure), the returned settings carry `secretsUnavailable: true` so
+/// a later save knows not to treat an apiKey that failed to load as the user having cleared it.
+/// The legacy migration is skipped when the bundle read itself failed.
 pub fn load_run_settings_with_secrets(
     path: impl AsRef<Path>,
     store: &dyn SecretStore,
@@ -285,156 +325,140 @@ pub fn load_run_settings_with_secrets(
     let Some(mut settings) = load_run_settings_from_path(path).map_err(|error| error.to_string())? else {
         return Ok(None);
     };
-    restore_mcp_secrets(&mut settings, store);
-    let Some(profiles) = settings.get_mut("modelProfiles").and_then(Value::as_array_mut) else {
-        return Ok(Some(settings));
-    };
+    let mut secrets_unavailable = restore_mcp_secrets(&mut settings, store);
 
-    if let Ok(Some(raw)) = store.get(PROFILES_BUNDLE_ACCOUNT) {
-        if let Ok(keys) = serde_json::from_str::<std::collections::BTreeMap<String, String>>(&raw) {
-            for profile in profiles.iter_mut() {
-                let Some(profile) = profile.as_object_mut() else { continue };
-                let Some(id) = profile.get("id").and_then(Value::as_str) else { continue };
-                if let Some(secret) = keys.get(id) {
-                    profile.insert("apiKey".to_string(), Value::String(secret.clone()));
+    if let Some(profiles) = settings.get_mut("modelProfiles").and_then(Value::as_array_mut) {
+        match store.get(PROFILES_BUNDLE_ACCOUNT) {
+            Ok(Some(raw)) => {
+                if let Ok(keys) = serde_json::from_str::<std::collections::BTreeMap<String, String>>(&raw) {
+                    for profile in profiles.iter_mut() {
+                        let Some(profile) = profile.as_object_mut() else { continue };
+                        let Some(id) = profile.get("id").and_then(Value::as_str) else { continue };
+                        if let Some(secret) = keys.get(id) {
+                            profile.insert("apiKey".to_string(), Value::String(secret.clone()));
+                        }
+                    }
                 }
             }
-            return Ok(Some(settings));
+            Ok(None) => {
+                // Legacy fallback: read per-profile entries once and migrate them into the bundle.
+                let mut migrated = std::collections::BTreeMap::<String, String>::new();
+                for profile in profiles.iter_mut() {
+                    let Some(profile) = profile.as_object_mut() else { continue };
+                    let Some(id) = profile.get("id").and_then(Value::as_str).map(str::to_string) else { continue };
+                    match store.get(&profile_account(&id)) {
+                        Ok(Some(secret)) if !secret.trim().is_empty() => {
+                            migrated.insert(id, secret.clone());
+                            profile.insert("apiKey".to_string(), Value::String(secret));
+                        }
+                        Ok(_) => {}
+                        Err(_) => secrets_unavailable = true,
+                    }
+                }
+                if !migrated.is_empty() {
+                    if let Ok(serialized) = serde_json::to_string(&migrated) {
+                        if store.set(PROFILES_BUNDLE_ACCOUNT, &serialized).is_ok() {
+                            for id in migrated.keys() {
+                                let _ = store.delete(&profile_account(id));
+                            }
+                        }
+                    }
+                }
+            }
+            Err(_) => secrets_unavailable = true,
         }
     }
 
-    // Legacy fallback: read per-profile entries once and migrate them into the single bundle.
-    let mut migrated = std::collections::BTreeMap::<String, String>::new();
-    for profile in profiles.iter_mut() {
-        let Some(profile) = profile.as_object_mut() else { continue };
-        let Some(id) = profile.get("id").and_then(Value::as_str).map(str::to_string) else { continue };
-        if let Ok(Some(secret)) = store.get(&profile_account(&id)) {
-            if !secret.trim().is_empty() {
-                migrated.insert(id, secret.clone());
-                profile.insert("apiKey".to_string(), Value::String(secret));
-            }
-        }
-    }
-    if !migrated.is_empty() {
-        if let Ok(serialized) = serde_json::to_string(&migrated) {
-            if store.set(PROFILES_BUNDLE_ACCOUNT, &serialized).is_ok() {
-                for id in migrated.keys() {
-                    let _ = store.delete(&profile_account(id));
-                }
-            }
+    if secrets_unavailable {
+        if let Some(object) = settings.as_object_mut() {
+            object.insert("secretsUnavailable".to_string(), Value::Bool(true));
         }
     }
     Ok(Some(settings))
 }
 
-pub fn load_workspace_state_from_path(path: impl AsRef<Path>) -> rusqlite::Result<Option<serde_json::Value>> {
-    let connection = open_settings_database(path)?;
-    let mut statement = connection.prepare("SELECT value FROM app_settings WHERE key = 'workspace_state'")?;
-    let mut rows = statement.query([])?;
+/// The run states (transcripts) of a workspace, by conversation id.
+const RUNS_KEY: &str = "runStateByThread";
+/// The last single-value workspace, kept once when it is first split into rows.
+const WORKSPACE_BACKUP_KEY: &str = "workspace_state_v1";
 
-    match rows.next()? {
-        Some(row) => {
-            let state_json: String = row.get(0)?;
-            let state = serde_json::from_str(&state_json)
-                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
-            Ok(Some(state))
+fn json_error(error: serde_json::Error) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(error.into())
+}
+
+pub fn load_workspace_state_from_path(path: impl AsRef<Path>) -> rusqlite::Result<Option<Value>> {
+    let mut connection = open_settings_database(path)?;
+    // One snapshot, so a save in between cannot mix old and new parts.
+    let transaction = connection.transaction()?;
+    let Some(state_json) = read_json_value(&transaction, "workspace_state")? else { return Ok(None) };
+    let mut state: Value = serde_json::from_str(&state_json).map_err(json_error)?;
+    let Some(fields) = state.as_object_mut() else { return Ok(Some(state)) };
+    // Older versions kept every transcript inside the workspace value itself.
+    if !fields.get(RUNS_KEY).is_some_and(Value::is_object) {
+        let mut runs = serde_json::Map::new();
+        let mut statement = transaction.prepare("SELECT id, value FROM conversations")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let run: String = row.get(1)?;
+            // One damaged conversation must not make all the others unreadable.
+            let Ok(run) = serde_json::from_str(&run) else { continue };
+            runs.insert(row.get(0)?, run);
         }
-        None => Ok(None),
+        fields.insert(RUNS_KEY.to_string(), Value::Object(runs));
     }
+    Ok(Some(state))
 }
 
-pub fn save_workspace_state_to_path(path: impl AsRef<Path>, state: serde_json::Value) -> rusqlite::Result<()> {
-    let connection = open_settings_database(path)?;
-    let state_json = serde_json::to_string(&state)
-        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
-
-    save_json_value(&connection, "workspace_state", state_json)?;
-
-    Ok(())
-}
-
-pub fn append_audit_record_to_path(path: impl AsRef<Path>, mut record: AuditRecord) -> rusqlite::Result<()> {
-    let connection = open_settings_database(path)?;
-    redact_audit_payload(&mut record.payload, "");
-    bound_audit_payload(&mut record.payload);
-    let payload_json = serde_json::to_string(&record.payload)
-        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
-
-    connection.execute(
-        "INSERT OR REPLACE INTO audit_records
-         (id, run_id, thread_id, event_type, created_at, payload)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        (
-            record.id,
-            record.run_id,
-            record.thread_id,
-            record.event_type,
-            record.created_at,
-            payload_json,
-        ),
-    )?;
-
-    Ok(())
-}
-
-pub fn load_audit_records_from_path(
+/// Saves the workspace and only the conversations in `changed`. `thread_ids` lists every
+/// conversation that still exists; rows of any other are deleted. All of it or nothing is written.
+pub fn save_workspace_state_to_path(
     path: impl AsRef<Path>,
-    thread_id: Option<&str>,
-    run_id: Option<&str>,
-    limit: Option<u32>,
-) -> rusqlite::Result<Vec<AuditRecord>> {
-    let connection = open_settings_database(path)?;
-    let limit = limit.unwrap_or(200).clamp(1, 1000);
-    let mut records = Vec::new();
-
-    let query = match (thread_id, run_id) {
-        (Some(_), Some(_)) => "SELECT id, run_id, thread_id, event_type, created_at, payload FROM audit_records WHERE thread_id = ?1 AND run_id = ?2 ORDER BY created_at DESC LIMIT ?3",
-        (Some(_), None) => "SELECT id, run_id, thread_id, event_type, created_at, payload FROM audit_records WHERE thread_id = ?1 ORDER BY created_at DESC LIMIT ?2",
-        (None, Some(_)) => "SELECT id, run_id, thread_id, event_type, created_at, payload FROM audit_records WHERE run_id = ?1 ORDER BY created_at DESC LIMIT ?2",
-        (None, None) => "SELECT id, run_id, thread_id, event_type, created_at, payload FROM audit_records ORDER BY created_at DESC LIMIT ?1",
-    };
-
-    match (thread_id, run_id) {
-        (Some(thread_id), Some(run_id)) => {
-            let mut statement = connection.prepare(query)?;
-            let rows = statement.query_map((thread_id, run_id, limit), audit_record_from_row)?;
-            for row in rows {
-                records.push(row?);
-            }
-        }
-        (Some(thread_id), None) => {
-            let mut statement = connection.prepare(query)?;
-            let rows = statement.query_map((thread_id, limit), audit_record_from_row)?;
-            for row in rows {
-                records.push(row?);
-            }
-        }
-        (None, Some(run_id)) => {
-            let mut statement = connection.prepare(query)?;
-            let rows = statement.query_map((run_id, limit), audit_record_from_row)?;
-            for row in rows {
-                records.push(row?);
-            }
-        }
-        (None, None) => {
-            let mut statement = connection.prepare(query)?;
-            let rows = statement.query_map((limit,), audit_record_from_row)?;
-            for row in rows {
-                records.push(row?);
-            }
-        }
+    mut state: Value,
+    changed: serde_json::Map<String, Value>,
+    thread_ids: &[String],
+) -> rusqlite::Result<()> {
+    let mut connection = open_settings_database(path)?;
+    let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if let Some(fields) = state.as_object_mut() {
+        fields.remove(RUNS_KEY);
     }
 
-    Ok(records)
+    if let Some(previous) = read_json_value(&transaction, "workspace_state")? {
+        let embedded = serde_json::from_str::<Value>(&previous)
+            .is_ok_and(|value| value.get(RUNS_KEY).is_some_and(Value::is_object));
+        if embedded {
+            transaction.execute(
+                "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?1, ?2)",
+                (WORKSPACE_BACKUP_KEY, &previous),
+            )?;
+        }
+    }
+    save_json_value(&transaction, "workspace_state", state.to_string())?;
+    {
+        let mut upsert = transaction.prepare(
+            "INSERT INTO conversations (id, value) VALUES (?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET value = excluded.value",
+        )?;
+        for (id, run) in &changed {
+            upsert.execute((id, run.to_string()))?;
+        }
+        let kept: std::collections::HashSet<&str> = thread_ids.iter().map(String::as_str).collect();
+        let stored = transaction
+            .prepare("SELECT id FROM conversations")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in stored.iter().filter(|id| !kept.contains(id.as_str())) {
+            transaction.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
+        }
+    }
+    transaction.commit()
 }
 
-pub fn clear_audit_records_from_path(path: impl AsRef<Path>, before: Option<i64>) -> rusqlite::Result<usize> {
-    let connection = open_settings_database(path)?;
-    if let Some(before) = before {
-        connection.execute("DELETE FROM audit_records WHERE created_at < ?1", (before,))
-    } else {
-        connection.execute("DELETE FROM audit_records", [])
-    }
+fn read_json_value(connection: &rusqlite::Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    connection
+        .query_row("SELECT value FROM app_settings WHERE key = ?1", [key], |row| row.get(0))
+        .optional()
 }
 
 fn save_json_value(connection: &rusqlite::Connection, key: &str, value: String) -> rusqlite::Result<()> {
@@ -446,64 +470,6 @@ fn save_json_value(connection: &rusqlite::Connection, key: &str, value: String) 
     )?;
 
     Ok(())
-}
-
-fn audit_record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditRecord> {
-    let payload_json: String = row.get(5)?;
-    let payload = serde_json::from_str(&payload_json)
-        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, error.into()))?;
-    Ok(AuditRecord {
-        id: row.get(0)?,
-        run_id: row.get(1)?,
-        thread_id: row.get(2)?,
-        event_type: row.get(3)?,
-        created_at: row.get(4)?,
-        payload,
-    })
-}
-
-fn redact_audit_payload(value: &mut Value, key_hint: &str) {
-    match value {
-        Value::String(text) => {
-            if is_secret_audit_field(key_hint) || is_secret_audit_string(text) {
-                *text = REDACTED_ENV_VALUE.to_string();
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                redact_audit_payload(item, key_hint);
-            }
-        }
-        Value::Object(map) => {
-            for (key, field) in map {
-                redact_audit_payload(field, key);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
-}
-
-fn bound_audit_payload(value: &mut Value) {
-    let Ok(serialized) = serde_json::to_string(value) else {
-        *value = serde_json::json!({ "serializationError": true });
-        return;
-    };
-    if serialized.len() <= AUDIT_PAYLOAD_LIMIT {
-        return;
-    }
-    let preview: String = serialized.chars().take(AUDIT_PAYLOAD_LIMIT).collect();
-    *value = serde_json::json!({
-        "truncated": true,
-        "preview": preview,
-    });
-}
-
-fn is_secret_audit_field(key: &str) -> bool {
-    is_secret_key(key)
-}
-
-fn is_secret_audit_string(value: &str) -> bool {
-    is_secret_value(value)
 }
 
 fn open_settings_database(path: impl AsRef<Path>) -> rusqlite::Result<rusqlite::Connection> {
@@ -518,18 +484,10 @@ fn open_settings_database(path: impl AsRef<Path>) -> rusqlite::Result<rusqlite::
             value TEXT NOT NULL,
             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
         );
-        CREATE TABLE IF NOT EXISTS audit_records (
+        CREATE TABLE IF NOT EXISTS conversations (
             id TEXT PRIMARY KEY NOT NULL,
-            run_id TEXT NOT NULL,
-            thread_id TEXT NOT NULL,
-            event_type TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            payload TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_audit_records_thread_created
-            ON audit_records(thread_id, created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_audit_records_run_created
-            ON audit_records(run_id, created_at DESC);",
+            value TEXT NOT NULL
+        );",
     )?;
     Ok(connection)
 }
@@ -539,18 +497,31 @@ mod tests {
     use super::*;
 
     #[derive(Default)]
-    struct MemoryStore(std::cell::RefCell<std::collections::HashMap<String, String>>);
+    struct MemoryStore {
+        values: std::cell::RefCell<std::collections::HashMap<String, String>>,
+        /// Accounts whose `get` reports a keychain read failure instead of their real value.
+        failing_reads: std::cell::RefCell<std::collections::HashSet<String>>,
+    }
+
+    impl MemoryStore {
+        fn fail_reads_for(&self, account: &str) {
+            self.failing_reads.borrow_mut().insert(account.to_string());
+        }
+    }
 
     impl SecretStore for MemoryStore {
         fn get(&self, account: &str) -> Result<Option<String>, String> {
-            Ok(self.0.borrow().get(account).cloned())
+            if self.failing_reads.borrow().contains(account) {
+                return Err("keychain unavailable".to_string());
+            }
+            Ok(self.values.borrow().get(account).cloned())
         }
         fn set(&self, account: &str, secret: &str) -> Result<(), String> {
-            self.0.borrow_mut().insert(account.to_string(), secret.to_string());
+            self.values.borrow_mut().insert(account.to_string(), secret.to_string());
             Ok(())
         }
         fn delete(&self, account: &str) -> Result<(), String> {
-            self.0.borrow_mut().remove(account);
+            self.values.borrow_mut().remove(account);
             Ok(())
         }
     }
@@ -568,7 +539,7 @@ mod tests {
             ]
         });
         save_run_settings_with_secrets(&path, settings.clone(), &store).unwrap();
-        assert_eq!(store.0.borrow().len(), 1);
+        assert_eq!(store.values.borrow().len(), 1);
 
         let raw = load_run_settings_from_path(&path).unwrap().unwrap();
         assert_eq!(raw["modelProfiles"][0]["apiKey"], "");
@@ -579,7 +550,7 @@ mod tests {
         // profile b removed, profile a key cleared
         settings["modelProfiles"] = serde_json::json!([{"id": "a", "apiKey": ""}]);
         save_run_settings_with_secrets(&path, settings, &store).unwrap();
-        assert!(store.0.borrow().is_empty());
+        assert!(store.values.borrow().is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -601,8 +572,157 @@ mod tests {
         let loaded = load_run_settings_with_secrets(&path, &store).unwrap().unwrap();
         assert_eq!(loaded["modelProfiles"][0]["apiKey"], "sk-legacy-a");
         assert_eq!(loaded["modelProfiles"][1]["apiKey"], "sk-legacy-b");
-        assert_eq!(store.0.borrow().len(), 1);
-        assert!(store.0.borrow().contains_key(PROFILES_BUNDLE_ACCOUNT));
+        assert_eq!(store.values.borrow().len(), 1);
+        assert!(store.values.borrow().contains_key(PROFILES_BUNDLE_ACCOUNT));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_failed_bundle_read_flags_settings_unavailable_and_skips_legacy_migration() {
+        let dir = std::env::temp_dir().join(format!("am-secret-fail-bundle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.db");
+        let store = MemoryStore::default();
+        // A legacy entry exists, but since the bundle read itself fails, it must not be touched.
+        store.set("model-profile:a", "sk-legacy-a").unwrap();
+        store.fail_reads_for(PROFILES_BUNDLE_ACCOUNT);
+        save_run_settings_to_path(&path, serde_json::json!({
+            "modelProfiles": [{"id": "a", "apiKey": ""}]
+        })).unwrap();
+
+        let loaded = load_run_settings_with_secrets(&path, &store).unwrap().unwrap();
+        assert_eq!(loaded["secretsUnavailable"], true);
+        assert_eq!(loaded["modelProfiles"][0]["apiKey"], "");
+        assert!(!store.values.borrow().contains_key(PROFILES_BUNDLE_ACCOUNT), "legacy migration must not run");
+        assert!(store.values.borrow().contains_key("model-profile:a"), "the legacy entry itself must be left alone");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_absent_bundle_is_not_a_failure_and_legacy_migration_still_runs() {
+        let dir = std::env::temp_dir().join(format!("am-secret-absent-bundle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.db");
+        let store = MemoryStore::default();
+        store.set("model-profile:a", "sk-legacy-a").unwrap();
+        save_run_settings_to_path(&path, serde_json::json!({
+            "modelProfiles": [{"id": "a", "apiKey": ""}]
+        })).unwrap();
+
+        let loaded = load_run_settings_with_secrets(&path, &store).unwrap().unwrap();
+        assert!(loaded.get("secretsUnavailable").is_none());
+        assert_eq!(loaded["modelProfiles"][0]["apiKey"], "sk-legacy-a");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_failed_legacy_read_flags_unavailable_without_losing_other_profiles_keys() {
+        let dir = std::env::temp_dir().join(format!("am-secret-fail-legacy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.db");
+        let store = MemoryStore::default();
+        store.set("model-profile:a", "sk-legacy-a").unwrap();
+        store.set("model-profile:b", "sk-legacy-b").unwrap();
+        store.fail_reads_for("model-profile:a");
+        save_run_settings_to_path(&path, serde_json::json!({
+            "modelProfiles": [{"id": "a", "apiKey": ""}, {"id": "b", "apiKey": ""}]
+        })).unwrap();
+
+        let loaded = load_run_settings_with_secrets(&path, &store).unwrap().unwrap();
+        assert_eq!(loaded["secretsUnavailable"], true);
+        assert_eq!(loaded["modelProfiles"][0]["apiKey"], "");
+        assert_eq!(loaded["modelProfiles"][1]["apiKey"], "sk-legacy-b");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_failed_mcp_secret_read_flags_unavailable_but_leaves_the_env_placeholder() {
+        let dir = std::env::temp_dir().join(format!("am-secret-fail-mcp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.db");
+        let store = MemoryStore::default();
+        save_run_settings_with_secrets(&path, serde_json::json!({
+            "modelProfiles": [],
+            "mcpServers": [{"id": "s1", "env": "API_TOKEN=abc"}]
+        }), &store).unwrap();
+        store.fail_reads_for(MCP_ENV_ACCOUNT);
+
+        let loaded = load_run_settings_with_secrets(&path, &store).unwrap().unwrap();
+        assert_eq!(loaded["secretsUnavailable"], true);
+        assert_eq!(loaded["mcpServers"][0]["env"], "API_TOKEN=[redacted]");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn saving_with_secrets_unavailable_never_deletes_a_key_it_could_not_read_back() {
+        let dir = std::env::temp_dir().join(format!("am-secret-save-unavailable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.db");
+        let store = MemoryStore::default();
+        // Profile "a" already has a stored key; it loaded with an empty apiKey only because
+        // the bundle read failed, not because the user cleared it.
+        store.set(PROFILES_BUNDLE_ACCOUNT, &serde_json::to_string(&serde_json::json!({"a": "sk-existing-a"})).unwrap()).unwrap();
+
+        // Saving settings carrying secretsUnavailable, with "a" empty and a brand-new key for "b".
+        save_run_settings_with_secrets(&path, serde_json::json!({
+            "secretsUnavailable": true,
+            "modelProfiles": [{"id": "a", "apiKey": ""}, {"id": "b", "apiKey": "sk-new-b"}]
+        }), &store).unwrap();
+
+        let bundle: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&store.values.borrow()[PROFILES_BUNDLE_ACCOUNT]).unwrap();
+        assert_eq!(bundle.get("a"), Some(&"sk-existing-a".to_string()), "a's key must survive despite loading empty");
+        assert_eq!(bundle.get("b"), Some(&"sk-new-b".to_string()), "b's newly entered key must be saved");
+
+        // The flag itself is never written to the database.
+        let raw = load_run_settings_from_path(&path).unwrap().unwrap();
+        assert!(raw.get("secretsUnavailable").is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn saving_with_secrets_unavailable_and_a_failed_bundle_read_writes_nothing_but_errors_only_if_a_key_was_entered() {
+        let dir = std::env::temp_dir().join(format!("am-secret-save-double-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.db");
+        let store = MemoryStore::default();
+        store.fail_reads_for(PROFILES_BUNDLE_ACCOUNT);
+
+        // Nothing newly entered: no error, and settings still save.
+        save_run_settings_with_secrets(&path, serde_json::json!({
+            "secretsUnavailable": true,
+            "modelProfiles": [{"id": "a", "apiKey": ""}],
+            "cwd": "/tmp/project"
+        }), &store).unwrap();
+        assert_eq!(load_run_settings_from_path(&path).unwrap().unwrap()["cwd"], "/tmp/project");
+        assert!(!store.values.borrow().contains_key(PROFILES_BUNDLE_ACCOUNT));
+
+        // A newly entered key the backend cannot safely place anywhere must be reported.
+        let result = save_run_settings_with_secrets(&path, serde_json::json!({
+            "secretsUnavailable": true,
+            "modelProfiles": [{"id": "a", "apiKey": "sk-typed-now"}],
+            "cwd": "/tmp/project"
+        }), &store);
+        assert!(result.is_err());
+        assert!(!store.values.borrow().contains_key(PROFILES_BUNDLE_ACCOUNT), "still nothing written");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn without_the_flag_clearing_a_key_still_deletes_it() {
+        let dir = std::env::temp_dir().join(format!("am-secret-clear-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.db");
+        let store = MemoryStore::default();
+        save_run_settings_with_secrets(&path, serde_json::json!({
+            "modelProfiles": [{"id": "a", "apiKey": "sk-a"}]
+        }), &store).unwrap();
+        assert!(store.values.borrow().contains_key(PROFILES_BUNDLE_ACCOUNT));
+
+        save_run_settings_with_secrets(&path, serde_json::json!({
+            "modelProfiles": [{"id": "a", "apiKey": ""}]
+        }), &store).unwrap();
+        assert!(!store.values.borrow().contains_key(PROFILES_BUNDLE_ACCOUNT), "clearing without the flag still deletes, as today");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -711,91 +831,48 @@ mod tests {
         let _ = std::fs::remove_file(&db_path);
     }
 
-    #[test]
-    fn sqlite_store_round_trips_workspace_state() {
-        let db_path = std::env::temp_dir().join(format!(
-            "codebench-workspace-{}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&db_path);
-        let state = serde_json::json!({
-            "activeThreadId": "thread-1",
-            "projects": [{
-                "id": "project-1",
-                "name": "demo-app",
-                "path": "/Users/dev/demo-app",
-                "threads": [{
-                    "id": "thread-1",
-                    "title": "新对话",
-                    "age": "刚刚",
-                    "status": "active"
-                }]
-            }],
-            "runStateByThread": {
-                "thread-1": {
-                    "transcript": [{"id": "message-1", "text": "hello"}],
-                    "changedFiles": [],
-                    "approval": "pending",
-                    "expandedFiles": false,
-                    "status": "idle"
-                }
-            }
-        });
+    fn workspace_db(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("botyard-{name}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
 
-        save_workspace_state_to_path(&db_path, state.clone()).expect("workspace state should save");
-        let loaded = load_workspace_state_from_path(&db_path)
-            .expect("workspace state should load")
-            .expect("workspace state should exist");
-
-        assert_eq!(loaded, state);
-
-        let _ = std::fs::remove_file(&db_path);
+    fn runs(value: Value) -> serde_json::Map<String, Value> {
+        value.as_object().unwrap().clone()
     }
 
     #[test]
-    fn sqlite_store_appends_queries_and_clears_audit_records() {
-        let db_path = std::env::temp_dir().join(format!(
-            "codebench-audit-{}.sqlite",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&db_path);
+    fn workspace_saves_only_write_changed_conversations_and_drop_deleted_ones() {
+        let path = workspace_db("workspace-rows");
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert_eq!(load_workspace_state_from_path(&path).unwrap(), None);
 
-        append_audit_record_to_path(&db_path, AuditRecord {
-            id: "audit-1".to_string(),
-            run_id: "run-1".to_string(),
-            thread_id: "thread-1".to_string(),
-            event_type: "tool_start".to_string(),
-            created_at: 10,
-            payload: serde_json::json!({ "type": "tool_start", "name": "Edit", "apiKey": "sk-secret" }),
-        }).expect("audit record should append");
-        append_audit_record_to_path(&db_path, AuditRecord {
-            id: "audit-2".to_string(),
-            run_id: "run-2".to_string(),
-            thread_id: "thread-2".to_string(),
-            event_type: "result".to_string(),
-            created_at: 20,
-            payload: serde_json::json!({ "type": "result", "subtype": "success" }),
-        }).expect("audit record should append");
+        let base = serde_json::json!({ "activeThreadId": "a" });
+        save_workspace_state_to_path(&path, base.clone(), runs(serde_json::json!({ "a": { "n": 1 }, "b": { "n": 1 }, "c": {} })), &ids(&["a", "b", "c"])).unwrap();
+        save_workspace_state_to_path(&path, base, runs(serde_json::json!({ "a": { "n": 2 } })), &ids(&["a", "b"])).unwrap();
 
-        let records = load_audit_records_from_path(&db_path, Some("thread-1"), None, Some(100))
-            .expect("audit records should load");
-        let raw_db = std::fs::read(&db_path).expect("database should exist");
-        let raw_db = String::from_utf8_lossy(&raw_db);
+        assert_eq!(
+            load_workspace_state_from_path(&path).unwrap().unwrap(),
+            serde_json::json!({ "activeThreadId": "a", "runStateByThread": { "a": { "n": 2 }, "b": { "n": 1 } } })
+        );
+        std::fs::remove_file(path).unwrap();
+    }
 
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].id, "audit-1");
-        assert_eq!(records[0].payload["apiKey"], "[redacted]");
-        assert!(!raw_db.contains("sk-secret"));
+    #[test]
+    fn a_workspace_saved_as_one_value_still_loads_and_is_backed_up_when_split() {
+        let path = workspace_db("workspace-legacy");
+        let legacy = serde_json::json!({ "activeThreadId": "a", "runStateByThread": { "a": { "text": "旧消息" } } });
+        save_json_value(&open_settings_database(&path).unwrap(), "workspace_state", legacy.to_string()).unwrap();
+        assert_eq!(load_workspace_state_from_path(&path).unwrap().unwrap(), legacy);
 
-        let cleared = clear_audit_records_from_path(&db_path, Some(15)).expect("old audit records should clear");
-        let remaining = load_audit_records_from_path(&db_path, None, None, Some(100))
-            .expect("remaining audit records should load");
-
-        assert_eq!(cleared, 1);
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].id, "audit-2");
-
-        let _ = std::fs::remove_file(&db_path);
+        for text in ["旧消息", "新消息"] {
+            save_workspace_state_to_path(&path, serde_json::json!({ "activeThreadId": "a" }),
+                runs(serde_json::json!({ "a": { "text": text } })), &["a".to_string()]).unwrap();
+        }
+        assert_eq!(load_workspace_state_from_path(&path).unwrap().unwrap()["runStateByThread"]["a"]["text"], "新消息");
+        let backup = read_json_value(&open_settings_database(&path).unwrap(), WORKSPACE_BACKUP_KEY).unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&backup).unwrap(), legacy);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

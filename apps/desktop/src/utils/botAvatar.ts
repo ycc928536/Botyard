@@ -21,6 +21,7 @@ export function avatarStyle(name: string): CSSProperties {
   const hue = avatarHue(name);
   return {
     background: `hsl(${hue} 70% 50% / 0.16)`,
-    color: `hsl(${hue} 55% 42%)`
+    // Pulled towards the theme's text colour, so the letter stays legible in dark mode.
+    color: `color-mix(in srgb, hsl(${hue} 60% 48%) 55%, var(--text-primary))`
   };
 }

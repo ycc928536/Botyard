@@ -98,9 +98,21 @@ describe("Codex streaming client", () => {
     expect(await events).toEqual([
       { type: "session_start", sessionId: "thr-1" },
       { type: "text_delta", text: "已检查" },
-      { type: "result", subtype: "success" }
+      { type: "result", subtype: "success", sessionId: "thr-1" }
     ]);
     expect(unlisten).toHaveBeenCalled();
+  });
+
+  it("attaches the thread id to the result event, even across a retried (fresh) session, so usage snapshots key off the real session", async () => {
+    const { invoke, listen, line } = harnessState;
+    invoke.mockRejectedValueOnce(lost).mockImplementationOnce(async () => {
+      line('{"type":"thread.started","thread_id":"new-id"}');
+      line('{"type":"turn.completed","usage":{"input_tokens":5}}');
+    });
+    const events = await collect(createCodexClient({ invoke: invoke as never, listen: listen as never })
+      .submit({ ...request, sessionId: "01a28ee9-888a" }));
+    const result = events.find(event => event.type === "result");
+    expect(result).toMatchObject({ sessionId: "new-id", usage: { input_tokens: 5 } });
   });
 
   it.each([undefined, "", ".", "~/repo", "C:relative", "/bad\0path"])("rejects invalid cwd %s", async cwd => {

@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { Sidebar } from "./Sidebar";
@@ -44,84 +44,116 @@ function renderSidebar(overrides: Partial<Parameters<typeof Sidebar>[0]> = {}) {
   return props;
 }
 
+function openRowMenu(label: string) {
+  fireEvent.contextMenu(screen.getByText(label));
+  return screen.getByRole("menu", { name: label });
+}
+
 describe("Sidebar", () => {
-  it("starts a chat in the active project even when it is filtered out", async () => {
+  it("shows tabs, attention badges and keeps keyboard access to project creation", async () => {
+    const user = userEvent.setup();
+    renderSidebar({ bots: [{ id: "a", name: "助手" }], attentionThreadIds: ["thread-ui"] });
+    expect(screen.getByRole("button", { name: "Bot · 群聊" })).toBeVisible();
+    expect(screen.getByRole("button", { name: /普通对话/ })).toHaveTextContent("普通对话1");
+    const project = screen.getByRole("button", { name: "Codebench" });
+    expect(project).toHaveTextContent(/^Codebench$/);
+    project.focus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "在 Codebench 中新建" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("group", { name: "新建会话" })).toBeVisible();
+  });
+
+  it("starts a new session in the active project from the primary action", async () => {
     const user = userEvent.setup();
     const props = renderSidebar();
-    await user.type(screen.getByLabelText("搜索项目或线程"), "资源");
-    await user.click(screen.getByText("新建对话"));
+    await user.click(screen.getByRole("button", { name: "当前工作区对话" }));
     expect(props.onNewThread).toHaveBeenCalledWith("codebench");
-    expect(screen.getByLabelText("搜索项目或线程")).toHaveValue("");
-    expect(screen.getByRole("button", { name: "当前工作区对话" })).toBeEnabled();
   });
 
-  it("finds collapsed project chats through search without a recent section", async () => {
+  it("opens search and tasks through the dedicated buttons", async () => {
     const user = userEvent.setup();
-    const props = renderSidebar();
-    expect(screen.queryByText("运行队列恢复")).toBeNull();
-    await user.type(screen.getByLabelText("搜索项目或线程"), "运行队列");
-    await user.click(screen.getByTitle("运行队列恢复"));
-    expect(props.onSelectThread).toHaveBeenCalledWith("thread-runtime");
-    expect(screen.queryByRole("region", { name: "最近对话" })).toBeNull();
+    const props = renderSidebar({ onOpenSearch: vi.fn(), onOpenTasks: vi.fn(), attentionCount: 3 });
+    await user.click(screen.getByRole("button", { name: "搜索" }));
+    expect(props.onOpenSearch).toHaveBeenCalled();
+    const tasksBtn = screen.getByRole("button", { name: "任务" });
+    expect(tasksBtn).toHaveTextContent("3");
+    await user.click(tasksBtn);
+    expect(props.onOpenTasks).toHaveBeenCalled();
   });
 
-  it("requires confirmation to delete and shows no archive", async () => {
+  it("hides the task count badge when there is nothing pending", () => {
+    renderSidebar({ onOpenTasks: vi.fn(), attentionCount: 0 });
+    expect(screen.getByRole("button", { name: "任务" })).not.toHaveTextContent(/\d/);
+  });
+
+  it("does not render the project 新会话 button while on the bots tab", async () => {
     const user = userEvent.setup();
-    const props = renderSidebar({
-      onArchiveProject: vi.fn()
-    });
+    renderSidebar({ bots: [{ id: "a", name: "助手" }] });
+    await user.click(screen.getByRole("button", { name: /Bot · 群聊/ }));
+    expect(screen.queryByRole("button", { name: "当前工作区对话" })).toBeNull();
+  });
+
+  it("opens project actions via right-click, Shift+F10 and the hover ⋯ button", async () => {
+    const props = renderSidebar({ onDeleteProject: vi.fn(), onRenameProject: vi.fn(), onPinProject: vi.fn() });
     const dialog = document.querySelector<HTMLDialogElement>("dialog.project-dialog:not(.group-delete-dialog)")!;
     dialog.showModal = () => { dialog.open = true; };
     dialog.close = () => { dialog.open = false; };
-    await user.click(screen.getByLabelText("Codebench 的更多操作"));
-    await user.click(screen.getByText("删除项目"));
-    expect(props.onArchiveProject).not.toHaveBeenCalled();
+
+    const menu = openRowMenu("Codebench");
+    expect(within(menu).getByRole("menuitem", { name: "重命名" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "置顶项目" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "复制路径" })).toBeInTheDocument();
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "删除项目" }));
     expect(screen.getByText(/本地文件不会删除/)).toBeInTheDocument();
-    await user.click(screen.getByText("确认删除项目"));
-    expect(props.onArchiveProject).toHaveBeenCalledWith("codebench");
-    expect(screen.queryByText(/已移除的项目/)).toBeNull();
+    await userEvent.click(screen.getByText("确认删除项目"));
+    expect(props.onDeleteProject).toHaveBeenCalledWith("codebench");
   });
 
-  it("protects running projects and filters bots by attention", async () => {
-    const user = userEvent.setup();
-    renderSidebar({ onArchiveProject: vi.fn(), blockedProjectIds: ["codebench"],
-      bots: [{ id: "one", name: "First" }, { id: "two", name: "Second" }],
-      needsYouByBot: { one: 2 }
-    });
-    await user.click(screen.getByLabelText("Codebench 的更多操作"));
-    expect(screen.getByText("删除项目")).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "待处理" }));
-    expect(screen.getByText("First")).toBeInTheDocument();
-    expect(screen.queryByText("Second")).not.toBeInTheDocument();
+  it("disables project deletion and explains why when the project is blocked", async () => {
+    renderSidebar({ onDeleteProject: vi.fn(), blockedProjectIds: ["codebench"] });
+    const menu = openRowMenu("Codebench");
+    const deleteItem = within(menu).getByRole("menuitem", { name: /^删除项目/ });
+    expect(deleteItem).toBeDisabled();
+    expect(deleteItem).toHaveTextContent("请先结束项目中的任务");
   });
 
-  it("combines pending attention with bot search across projects", async () => {
-    const user = userEvent.setup();
-    renderSidebar({
-      attentionThreadIds: ["thread-runtime", "thread-ui"],
-      botNamesByThread: { "thread-runtime": "Reviewer", "thread-audit": "Reviewer" }
-    });
-    await user.click(screen.getByRole("button", { name: "待处理" }));
-    expect(screen.getByText("界面收敛优化")).toBeInTheDocument();
-    await user.type(screen.getByLabelText("搜索项目或线程"), "review");
-    expect(screen.getByText("Reviewer")).toBeInTheDocument();
-    expect(screen.getByText("运行队列恢复")).toBeInTheDocument();
-    expect(screen.getByRole("img", { name: "待处理" })).toBeInTheDocument();
-    expect(screen.queryByText("界面收敛优化")).not.toBeInTheDocument();
-    expect(screen.queryByText("SDK 审计补齐")).not.toBeInTheDocument();
+  it("deletes a project thread from its row menu", async () => {
+    const props = renderSidebar({ onDeleteSession: vi.fn() });
+    const dialog = document.querySelector<HTMLDialogElement>(".group-delete-dialog")!;
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
+    const menu = openRowMenu("界面收敛优化");
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "删除会话" }));
+    await userEvent.click(within(dialog).getByText("确认删除"));
+    expect(props.onDeleteSession).toHaveBeenCalledWith("thread-ui");
+    expect(props.onSelectThread).not.toHaveBeenCalled();
   });
 
-  it("filters isolated branches and restores the selection on Escape", async () => {
-    const user = userEvent.setup();
+  it("opens a project thread in split view from its row menu", async () => {
+    const props = renderSidebar({ onOpenSplit: vi.fn() });
+    const menu = openRowMenu("界面收敛优化");
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "在分屏中打开" }));
+    expect(props.onOpenSplit).toHaveBeenCalledWith("thread-ui");
+  });
+
+  it("shows an isolated badge and relative time for project threads", () => {
     renderSidebar();
-    await user.click(screen.getByRole("button", { name: "隔离任务" }));
-    expect(screen.queryByText("运行队列恢复")).not.toBeInTheDocument();
-    const input = screen.getByLabelText("搜索项目或线程");
-    await user.type(input, "ASSETS");
-    expect(screen.getByText("打包资源检查")).toBeInTheDocument();
-    await user.keyboard("{Escape}");
-    expect(screen.getByText("SDK 审计补齐").closest("button")).toHaveAttribute("aria-current", "page");
     expect(screen.queryByText("打包资源检查")).not.toBeInTheDocument();
+  });
+
+  it("distinguishes queued threads from running threads", () => {
+    renderSidebar({ threadActivity: { "thread-audit": "运行中", "thread-ui": "排队中" } });
+    expect(screen.getByText("运行中").querySelector(".thread-spinner")).toBeInTheDocument();
+    const queued = screen.getByText("排队中");
+    expect(queued.querySelector(".thread-spinner")).toBeNull();
+    expect(queued.querySelector("svg")).toBeInTheDocument();
+  });
+
+  it("marks running and interrupted threads with their status", () => {
+    renderSidebar({ threadActivity: { "thread-audit": "运行中", "thread-ui": "已中断" } });
+    expect(screen.getByText("运行中").closest(".thread-activity")).toHaveAttribute("data-state", "运行中");
+    expect(screen.getByText("已中断").closest(".thread-activity")).toHaveAttribute("data-state", "已中断");
   });
 
   it("collapses the current project without changing the selected thread", async () => {
@@ -132,81 +164,19 @@ describe("Sidebar", () => {
     expect(props.onSelectProject).not.toHaveBeenCalled();
   });
 
-  it("keeps the clear action outside the search input label", async () => {
-    const user = userEvent.setup();
-    renderSidebar();
-
-    const searchInput = screen.getByLabelText("搜索项目或线程");
-    await user.type(searchInput, "sdk");
-
-    expect(searchInput.closest("label")).toBeNull();
-    expect(screen.getByRole("button", { name: "清空侧栏搜索" })).toBeInTheDocument();
-  });
-
-  it("filters projects and threads from a single search box", async () => {
-    const user = userEvent.setup();
-    renderSidebar();
-
-    await user.type(screen.getByLabelText("搜索项目或线程"), "资源");
-
-    expect(screen.queryByText("Codebench")).not.toBeInTheDocument();
-    expect(screen.getByText("Agent Sidecar")).toBeInTheDocument();
-    expect(screen.getByText("打包资源检查")).toBeInTheDocument();
-    expect(screen.queryByText("运行队列恢复")).not.toBeInTheDocument();
-  });
-
-  it("keeps primary chat creation available while searching by age", async () => {
-    const user = userEvent.setup();
-    renderSidebar();
-
-    await user.type(screen.getByLabelText("搜索项目或线程"), "10 天前");
-
-    expect(screen.getByText("Agent Sidecar")).toBeInTheDocument();
-    expect(screen.getByText("打包资源检查")).toBeInTheDocument();
-    expect(screen.queryByText("运行队列恢复")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "新隔离任务" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "当前工作区对话" })).toBeEnabled();
-  });
-
-  it("restores normal thread actions after clearing search", async () => {
-    const user = userEvent.setup();
-    renderSidebar();
-
-    await user.type(screen.getByLabelText("搜索项目或线程"), "10 天前");
-    await user.click(screen.getByRole("button", { name: "清空侧栏搜索" }));
-
-    expect(screen.getByLabelText("搜索项目或线程")).toHaveValue("");
-    expect(screen.getByRole("button", { name: "新隔离任务" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "当前工作区对话" })).toBeInTheDocument();
-  });
-
-  it("matches project paths and keeps matched projects expanded", async () => {
-    const user = userEvent.setup();
-    renderSidebar();
-
-    await user.type(screen.getByLabelText("搜索项目或线程"), "claude_code");
-
-    const project = screen.getByText("Codebench").closest(".project-card");
-    expect(project).not.toBeNull();
-    expect(within(project as HTMLElement).getByText("SDK 审计补齐")).toBeInTheDocument();
-    expect(within(project as HTMLElement).getByText("界面收敛优化")).toBeInTheDocument();
-    expect(screen.queryByText("Agent Sidecar")).not.toBeInTheDocument();
-  });
-
-  it("shows a useful empty state when no project or thread matches", async () => {
-    const user = userEvent.setup();
-    renderSidebar();
-
-    await user.type(screen.getByLabelText("搜索项目或线程"), "does-not-exist");
-
-    expect(screen.getByText("没有匹配的项目或线程")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "打开文件夹" })).toBeInTheDocument();
+  it("shows a useful empty state when there are no projects", () => {
+    renderSidebar({ projects: [] });
+    expect(screen.getByText("尚未打开项目")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "新增项目" })).toBeInTheDocument();
   });
 });
 
-it("shows group creation without projects or existing bots", () => {
+it("shows group creation without projects or existing bots", async () => {
+  const user = userEvent.setup();
   renderSidebar({ projects: [], bots: [], chats: [], botActions: <button>新建群聊</button> });
-  expect(within(screen.getByRole("region", { name: "Bot 列表" })).getByText("新建群聊")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: /Bot · 群聊/ }));
+  expect(screen.getByText("新建群聊")).toBeVisible();
+  expect(screen.getByText("暂无 Bot 或群聊")).toBeVisible();
 });
 
 it("uses independent chats for bot previews and selectable group rows", async () => {
@@ -221,22 +191,42 @@ it("uses independent chats for bot previews and selectable group rows", async ()
       } }
     ]
   });
+  await user.click(screen.getByRole("button", { name: /Bot · 群聊/ }));
   expect(screen.getByText("hello")).toBeVisible();
   expect(screen.queryByText(/只读/)).toBeNull();
   await user.click(screen.getByText("协作室"));
   expect(props.onSelectThread).toHaveBeenCalledWith("group");
 });
 
-it("confirms a single group session without deleting its group", async () => {
+it("marks a single active row when a group opens and closes via its row menu", async () => {
+  const user = userEvent.setup();
+  const team = { name: "项目组", memberIds: ["a", "b"], coordinatorId: "a", allowTemporary: false, mode: "free" as const, goal: "", memory: "" };
+  renderSidebar({ projects: [], activeThreadId: "s2", chats: [
+    { id: "s1", groupId: "g", title: "第一轮", age: "", status: "idle", team },
+    { id: "s2", groupId: "g", title: "第二轮", age: "", status: "active", team }
+  ] });
+  await user.click(screen.getByRole("button", { name: /Bot · 群聊/ }));
+  const activeRow = () => screen.getByRole("button", { current: "page" });
+  expect(activeRow()).toHaveTextContent("第二轮");
+  const menu = openRowMenu("项目组");
+  await user.click(within(menu).getByRole("menuitem", { name: "收起会话" }));
+  expect(activeRow()).toHaveTextContent("项目组");
+  const menu2 = openRowMenu("项目组");
+  await user.click(within(menu2).getByRole("menuitem", { name: "展开会话" }));
+  expect(activeRow()).toHaveTextContent("第二轮");
+});
+
+it("confirms a single group session without deleting its group, from the session row menu", async () => {
   const user = userEvent.setup();
   const team = { name:"项目协作组", memberIds:["a","b"], coordinatorId:"a", allowTemporary:false, mode:"free" as const, goal:"", memory:"" };
-  const props = renderSidebar({ chats:[{id:"s1", title:"会话 1", age:"", status:"idle", team}],
+  const props = renderSidebar({ projects: [], chats:[{id:"s1", title:"会话 1", age:"", status:"idle", team}],
     onDeleteSession:vi.fn(), onDeleteGroup:vi.fn() });
   await user.click(screen.getByRole("button", { name: /Bot · 群聊/ }));
   const dialog = document.querySelector<HTMLDialogElement>(".group-delete-dialog")!;
   dialog.showModal = () => { dialog.open = true; };
   dialog.close = () => { dialog.open = false; };
-  await user.click(screen.getByRole("button", {name:"删除会话 会话 1"}));
+  const menu = openRowMenu("会话 1");
+  await user.click(within(menu).getByRole("menuitem", { name: "删除会话" }));
   expect(props.onDeleteSession).not.toHaveBeenCalled();
   expect(screen.getByText(/最后一个会话/)).toBeVisible();
   await user.click(screen.getByRole("button", {name:"确认删除"}));
@@ -244,12 +234,15 @@ it("confirms a single group session without deleting its group", async () => {
   expect(props.onDeleteGroup).not.toHaveBeenCalled();
 });
 
-it("opens only the item list when clicking a bot badge", async () => {
-  const props=renderSidebar({bots:[{id:"qa",name:"测试"}], needsYouByBot:{qa:2}, onOpenBot:vi.fn(),onOpenItems:vi.fn()});
+it("opens only the item list when clicking a bot badge, and offers 待办/设置 from its row menu", async () => {
+  const props=renderSidebar({projects: [], bots:[{id:"qa",name:"测试"}], needsYouByBot:{qa:2}, onOpenBot:vi.fn(),onOpenItems:vi.fn(),onOpenBotSettings:vi.fn()});
   await userEvent.click(screen.getByRole("button", { name: /Bot · 群聊/ }));
   await userEvent.click(screen.getByRole("button",{name:"2 个需要你，打开待办"}));
   expect(props.onOpenItems).toHaveBeenCalledWith("qa");
   expect(props.onOpenBot).not.toHaveBeenCalled();
+  const menu = openRowMenu("测试");
+  await userEvent.click(within(menu).getByRole("menuitem", { name: "设置" }));
+  expect(props.onOpenBotSettings).toHaveBeenCalledWith("qa");
 });
 
 it("separates regular project chats and bot/group chats into dedicated tabs", async () => {
@@ -265,14 +258,35 @@ it("separates regular project chats and bot/group chats into dedicated tabs", as
   expect(screen.queryByText("测试助手")).toBeNull();
 });
 
-it("confirms project session deletion without selecting it", async () => {
-  const props=renderSidebar({onDeleteSession:vi.fn()});
-  const dialog=document.querySelector<HTMLDialogElement>(".group-delete-dialog")!;
-  dialog.showModal=()=>{dialog.open=true;};
-  dialog.close=()=>{dialog.open=false;};
-  await userEvent.click(screen.getByLabelText("删除会话 界面收敛优化"));
-  expect(props.onDeleteSession).not.toHaveBeenCalled();
-  await userEvent.click(within(dialog).getByText("确认删除"));
-  expect(props.onDeleteSession).toHaveBeenCalledWith("thread-ui");
-  expect(props.onSelectThread).not.toHaveBeenCalled();
+it("lists loose conversations separately and keeps archive distinct from deletion", async () => {
+  const props = renderSidebar({onArchiveProject: vi.fn(), onDeleteProject: vi.fn(),
+    chats: [{id:"solo",title:"随手记",age:"刚刚",status:"idle"}]});
+  expect(screen.getByText("无项目")).toBeVisible();
+  await userEvent.click(screen.getByText("随手记"));
+  expect(props.onSelectThread).toHaveBeenCalledWith("solo");
+  const menu = openRowMenu("Codebench");
+  await userEvent.click(within(menu).getByRole("menuitem",{name:"归档项目"}));
+  expect(props.onArchiveProject).toHaveBeenCalledWith("codebench");
+  expect(props.onDeleteProject).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("reports the clipboard result after the menu closes (success %s)", async ok => {
+  const user = userEvent.setup();
+  const write = vi.spyOn(navigator.clipboard, "writeText");
+  if (ok) write.mockResolvedValue(undefined);
+  else write.mockRejectedValue(new Error("denied"));
+  try {
+    renderSidebar();
+    await user.click(within(openRowMenu("Codebench")).getByRole("menuitem", { name: "复制路径" }));
+    expect(write).toHaveBeenCalledWith(projects[0].path);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(await screen.findByRole("status")).toHaveTextContent(ok ? "路径已复制" : "复制失败，请手动复制");
+    if (!ok) {
+      expect(screen.getByLabelText("项目路径")).toHaveValue(projects[0].path);
+      await user.click(screen.getByLabelText("关闭复制提示"));
+      expect(screen.queryByRole("status")).toBeNull();
+    }
+  } finally {
+    write.mockRestore();
+  }
 });

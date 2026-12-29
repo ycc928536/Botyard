@@ -52,6 +52,12 @@ describe("git diff service", () => {
     });
   });
 
+  it("preserves missing desktop bridge errors for the file preview", async () => {
+    const unavailable = new TypeError("invoke unavailable");
+    invokeMock.mockRejectedValue(unavailable);
+    await expect(loadGitFilePatch("/tmp/project", "index.ts")).rejects.toBe(unavailable);
+  });
+
   it("creates an isolated task worktree through Tauri", async () => {
     invokeMock.mockResolvedValue({
       cwd: "/tmp/codebench/worktrees/task-123",

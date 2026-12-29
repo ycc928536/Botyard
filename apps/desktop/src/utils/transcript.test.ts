@@ -142,12 +142,47 @@ describe("run summary", () => {
     expect(next.runStartedAt).toBeTypeOf("number");
     next = applyAgentEvent(next, { type: "tool_start", toolUseId: "t", name: "Bash", input: { command: "ls" } });
     next = applyAgentEvent(next, { type: "result", subtype: "success", result: "ok", durationMs: 4200, usage: { changedFiles: [{ path: "a.ts", plus: 1, minus: 0 }] } });
-    expect(next.lastRun).toEqual({ durationMs: 4200, tools: 1, files: 1, failed: false });
+    expect(next.lastRun).toEqual(expect.objectContaining({ durationMs: 4200, tools: 1, files: 1, failed: false }));
+    expect(next.lastRun?.finishedAt).toBeTypeOf("number");
     expect(next.runStartedAt).toBeUndefined();
   });
 
   it("marks a failed run", () => {
     const next = applyAgentEvent(applyAgentEvent(emptyRunState(), { type: "session_start", sessionId: "s" }), { type: "error", message: "boom" });
+    expect(next.lastRun?.failed).toBe(true);
+  });
+
+  it("records tokens from the event's turnTokens, not from context occupancy", () => {
+    const next = applyAgentEvent(emptyRunState(), {
+      type: "result", subtype: "success", result: "ok",
+      turnTokens: 1234,
+      contextUsage: { totalTokens: 90000, maxTokens: 200000, model: "claude" }
+    });
+    expect(next.lastRun?.tokens).toBe(1234);
+    // contextPct is still derived from context occupancy; that is a different, legitimate metric.
+    expect(next.lastRun?.contextPct).toBe(45);
+  });
+
+  it("leaves tokens unknown (undefined) rather than falling back to context occupancy", () => {
+    const next = applyAgentEvent(emptyRunState(), {
+      type: "result", subtype: "success", result: "ok",
+      contextUsage: { totalTokens: 90000, maxTokens: 200000, model: "claude" }
+    });
+    expect(next.lastRun?.tokens).toBeUndefined();
+  });
+
+  it("a silent synthetic result (a group run's aggregated usage) sets tokens but adds no transcript message", () => {
+    const before = applyAgentEvent(emptyRunState(), { type: "session_start", sessionId: "s" });
+    const next = applyAgentEvent(before, { type: "result", subtype: "success", turnTokens: 900, silent: true } as AgentEvent);
+    expect(next.lastRun?.tokens).toBe(900);
+    expect(next.transcript).toEqual(before.transcript);
+    expect(next.status).toBe(before.status);
+  });
+
+  it("a later error in the same run preserves the tokens a silent result already reported, instead of discarding them", () => {
+    const withUsage = applyAgentEvent(emptyRunState(), { type: "result", subtype: "success", turnTokens: 900, silent: true } as AgentEvent);
+    const next = applyAgentEvent(withUsage, { type: "error", message: "boom" });
+    expect(next.lastRun?.tokens).toBe(900);
     expect(next.lastRun?.failed).toBe(true);
   });
 });

@@ -15,6 +15,18 @@ export async function restoreGitChanges(cwd: string, files: ChangedFile[]): Prom
   await invoke("restore_git_changes", { cwd, files });
 }
 
+export async function commitGitChanges(cwd: string, message: string, files: string[]): Promise<string> {
+  return invoke<string>("commit_git_changes", { cwd, message, files });
+}
+
+export async function mergeTaskWorktree(cwd: string, cleanup = true): Promise<string> {
+  return invoke<string>("merge_task_worktree", { cwd, cleanup });
+}
+
+export async function removeTaskWorktree(cwd: string): Promise<void> {
+  await invoke("remove_task_worktree", { cwd });
+}
+
 export async function loadGitDiffSummary(cwd: string): Promise<ChangedFile[]> {
   try {
     const files = await invoke<unknown>("load_git_diff_summary", { cwd });
@@ -45,6 +57,6 @@ export async function loadGitFilePatch(
     const patch = await invoke<unknown>("load_git_file_patch", { cwd, path, status });
     return normalizeGitFilePatch(patch);
   } catch (error) {
-    throw new Error(error instanceof Error ? error.message : "无法读取文件 patch");
+    throw error instanceof Error ? error : new Error("无法读取文件 patch");
   }
 }

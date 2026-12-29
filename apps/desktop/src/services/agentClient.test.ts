@@ -32,6 +32,7 @@ function sidecarHarness() {
     child,
     command,
     emitClose: (event: { code?: number | null; signal?: string | null } = { code: 0 }) => listeners.close?.(event),
+    emitStderr: (chunk: string) => listeners.stderr?.(chunk),
     emitStdout: (envelope: unknown) => listeners.stdout?.(`${JSON.stringify(envelope)}\n`),
     factory
   };
@@ -313,6 +314,41 @@ describe("agent client helpers", () => {
     await expect(cancelled).resolves.toBeUndefined();
     await expect(pending).resolves.toEqual({ value: undefined, done: true });
     expect(harness.child.kill).not.toHaveBeenCalled();
+  });
+
+  it("does not turn sidecar stderr warnings into run errors", async () => {
+    vi.spyOn(crypto, "randomUUID").mockReturnValueOnce(mockedUuid("run-1")).mockReturnValueOnce(mockedUuid("user-1"));
+    const harness = sidecarHarness();
+    const client = createTauriSidecarClient(harness.factory);
+    const iterator = client.submit({ prompt: "first", threadId: "thread-one" })[Symbol.asyncIterator]();
+    const next = iterator.next();
+    await vi.waitFor(() => expect(harness.child.write).toHaveBeenCalled());
+
+    harness.emitStderr("(node:1) [CLAUDE_SDK_CAN_USE_TOOL_SHADOWED] Warning: canUseTool will not be invoked\n");
+    harness.emitStdout({ type: "event", runId: "run-1", event: { type: "text_delta", text: "still running" } });
+
+    await expect(next).resolves.toEqual({ value: { type: "text_delta", text: "still running" }, done: false });
+    const end = iterator.next();
+    harness.emitClose({ code: 0 });
+    await expect(end).rejects.toThrow(/^Sidecar exited$/);
+  });
+
+  it("reports the end of stderr, without secrets, when the sidecar crashes", async () => {
+    const harness = sidecarHarness();
+    const client = createTauriSidecarClient(harness.factory);
+    const next = client.submit({ prompt: "first", threadId: "thread-one" })[Symbol.asyncIterator]().next();
+    const failure = next.then(() => "", (error: Error) => error.message);
+    await vi.waitFor(() => expect(harness.child.write).toHaveBeenCalled());
+
+    harness.emitStderr("old noise ".repeat(1000));
+    harness.emitStderr("\nANTHROPIC_API_KEY=sk-ant-abcdefghijklmnopqrstuvwxyz\nError: Cannot find module 'sdk'\n");
+    harness.emitClose({ code: 1 });
+
+    const message = await failure;
+    expect(message).toContain("Sidecar exited with code 1");
+    expect(message).toContain("Cannot find module 'sdk'");
+    expect(message).not.toContain("sk-ant-abcdefghijklmnopqrstuvwxyz");
+    expect(message.length).toBeLessThan(2200);
   });
 
   it("resets after child close so a later run starts a new sidecar", async () => {

@@ -1,4 +1,4 @@
-import type { ClaudeTurnRequest, JsonValue } from "@app/protocol";
+import { filterRawSdkOptions, type ClaudeTurnRequest, type JsonValue } from "@app/protocol";
 import type { RunSettings } from "../types/app";
 
 export function trimmedOrUndefined(value: string): string | undefined {
@@ -60,7 +60,7 @@ export function skillsValue(mode: RunSettings["skillsMode"], list: string): stri
 }
 
 export function sdkOptionsFromSettings(settings: RunSettings): Partial<ClaudeTurnRequest> {
-  const rawOptions = jsonRecord(settings.sdkOptionsJson, "Raw SDK Options") ?? {};
+  const rawOptions = filterRawSdkOptions(jsonRecord(settings.sdkOptionsJson, "Raw SDK Options"));
   const hasRawOptions = Object.keys(rawOptions).length > 0;
   const maxThinkingTokens = numericValue(settings.maxThinkingTokens);
   const maxBudgetUsd = numericValue(settings.maxBudgetUsd);
@@ -99,7 +99,6 @@ export function sdkOptionsFromSettings(settings: RunSettings): Partial<ClaudeTur
     executable: trimmedOrUndefined(settings.executable),
     executableArgs: lineList(settings.executableArgs),
     toolConfig: jsonValue(settings.toolConfig, "Tool Config"),
-    planModeInstructions: trimmedOrUndefined(settings.planModeInstructions),
-    allowDangerouslySkipPermissions: rawOptions.allowDangerouslySkipPermissions === true ? true : undefined
+    planModeInstructions: trimmedOrUndefined(settings.planModeInstructions)
   };
 }

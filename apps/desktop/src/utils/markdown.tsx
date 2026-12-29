@@ -181,8 +181,8 @@ export function parseMarkdownBlocks(text: string): MarkdownBlock[] {
 const CODE_FILE_EXT = "(?:tsx?|jsx?|mjs|cjs|mts|cts|rs|java|kt|kts|py|go|rb|php|cs|cpp|cc|cxx|c|h|hpp|swift|scala|vue|svelte|css|scss|less|sass|html?|xml|json|ya?ml|toml|sql|sh|bash|zsh|md|mdx|graphql|gql|proto|gradle|properties|conf|ini|env|lock)";
 
 const FILE_REF_EXACT = new RegExp(
-  `^(?:file:\\/\\/)?((?:[A-Za-z]:)?[\\w./@\\-]+\\.${CODE_FILE_EXT})(?::(\\d+)(?::(\\d+))?(?:[-–~]L?\\d+(?::\\d+)?)?|#L(\\d+)(?:[-–~]L?\\d+)?)?$`,
-  "i"
+  `^(?:file:\\/\\/)?((?:[A-Za-z]:)?[\\p{L}\\p{M}\\p{N}_./@\\-]+\\.${CODE_FILE_EXT})(?::(\\d+)(?::(\\d+))?(?:[-–~]L?\\d+(?::\\d+)?)?|#L(\\d+)(?:[-–~]L?\\d+)?)?$`,
+  "iu"
 );
 
 /**
@@ -220,8 +220,8 @@ const INLINE = new RegExp([
   "(?<![*\\w])\\*(?=[^\\s*])([^*]+?)\\*(?![*\\w])",                             // 10 italic
   "(?<![\\w])_(?=[^\\s_])([^_]+?)_(?![\\w])",                                   // 11 italic
   "(https?:\\/\\/[\\x21-\\x7e]+)",                                              // 12 bare URL
-  `(?<![\\w/\\\\:@])((?:[\\w.\\-]+\\/)*[\\w.\\-]+\\.${CODE_FILE_EXT}:\\d+(?::\\d+)?(?:[-–~]L?\\d+(?::\\d+)?)?)` // 13 bare file:line(-end)
-].join("|"), "gi");
+  `(?<![\\p{L}\\p{M}\\p{N}_/\\\\:@])((?:[\\p{L}\\p{M}\\p{N}_.\\-]+\\/)*[\\p{L}\\p{M}\\p{N}_.\\-]+\\.${CODE_FILE_EXT}:\\d+(?::\\d+)?(?:[-–~]L?\\d+(?::\\d+)?)?)` // 13 bare file:line(-end)
+].join("|"), "giu");
 
 const TRAILING_PUNCTUATION = /[.,;:!?)\]"'`<>]+$/;
 
@@ -271,7 +271,7 @@ export function renderInlineMarkdown(
   const parts: ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
-  const pattern = new RegExp(INLINE.source, "gi");
+  const pattern = new RegExp(INLINE);
 
   while ((match = pattern.exec(text)) !== null) {
     let token = match[0];

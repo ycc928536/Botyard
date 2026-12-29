@@ -1,26 +1,86 @@
 form.composer {
+  position: relative;
   container-type: inline-size;
   grid-template-columns: minmax(0, 1fr);
   border-radius: 16px;
-  border: 1px solid var(--border-color);
-  box-shadow: var(--shadow-sm);
+  border: 1px solid color-mix(in srgb, var(--border-color) 58%, transparent);
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.03), 0 4px 14px rgba(16, 24, 40, 0.03);
   background: var(--surface-bg);
   transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
+/* Mira-inspired subtle engine-tinted aura while an agent turn is actively running */
+form.composer::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: 17px;
+  --composer-ring: var(--accent-color);
+  border: 1px solid color-mix(in srgb, var(--composer-ring) 52%, transparent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--composer-ring) 26%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 240ms var(--ease-out);
+}
+
+.thread-view[data-runtime="sdk"] form.composer::after { --composer-ring: #d97757; }
+.thread-view[data-runtime="codex"] form.composer::after { --composer-ring: #0ea5e9; }
+
+form.composer:has(.composer-stop)::after {
+  opacity: 1;
+  animation: composer-run-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes composer-run-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.95; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  form.composer:has(.composer-stop)::after {
+    animation: none;
+    opacity: 0.85;
+  }
+}
+
 form.composer:focus-within {
-  border-color: color-mix(in srgb, var(--accent-color) 45%, var(--border-strong));
-  box-shadow: var(--shadow-sm);
+  border-color: color-mix(in srgb, var(--accent-color) 38%, var(--border-color));
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--accent-color) 8%, rgba(15, 23, 42, 0.05));
+}
+
+form.composer[data-dragging="true"] {
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-color) 16%, transparent);
+}
+
+.composer-drop-banner {
+  position: absolute;
+  inset: 6px;
+  z-index: 12;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  border: 1.5px dashed var(--accent-color);
+  background: color-mix(in srgb, var(--surface-bg) 92%, var(--accent-soft));
+  color: var(--accent-color);
+  font-size: 13px;
+  font-weight: var(--fw-600);
+  pointer-events: none;
 }
 
 form.composer textarea {
   min-height: 0;
   max-height: min(40vh, 280px);
-  padding: 14px 16px 6px;
+  padding: 12px 14px 5px;
   line-height: 1.55;
   font-size: 14.5px;
   color: var(--text-primary);
   border-radius: 16px 16px 0 0;
+}
+
+form.composer[data-expanded="true"] textarea {
+  min-height: 220px;
+  max-height: min(55vh, 460px);
 }
 
 form.composer textarea::placeholder {
@@ -36,7 +96,7 @@ form.composer .composer-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 4px 10px 9px;
+  padding: 3px 9px 8px;
   border: 0;
   background: transparent;
   gap: 8px;
@@ -150,9 +210,10 @@ form.composer select.chat-project option {
   color: var(--text-primary);
 }
 
-/* Permission mode & Model selector */
+/* Permission mode, Model selector & Effort pill */
 form.composer .approval-mode,
-form.composer .model-summary {
+form.composer .model-summary,
+form.composer .effort-pill {
   display: inline-flex;
   align-items: center;
   height: 30px;
@@ -168,13 +229,15 @@ form.composer .model-summary {
 }
 
 form.composer .approval-mode svg:last-child,
-form.composer .model-summary svg:last-child {
+form.composer .model-summary svg:last-child,
+form.composer .effort-pill svg:last-child {
   flex: none;
   color: var(--text-muted);
 }
 
 form.composer .approval-mode:is(:hover, [aria-expanded="true"]):not(:disabled),
-form.composer .model-summary:hover:not(:disabled) {
+form.composer .model-summary:is(:hover, [aria-expanded="true"]):not(:disabled),
+form.composer .effort-pill:is(:hover, [aria-expanded="true"]):not(:disabled) {
   background: var(--surface-hover) !important;
   color: var(--text-primary) !important;
 }
@@ -183,6 +246,22 @@ form.composer .model-summary {
   min-width: 0;
   max-width: 220px;
   padding: 0 9px;
+}
+
+form.composer .model-summary .agent-glyph {
+  width: 14px;
+  height: 14px;
+}
+
+form.composer .effort-picker {
+  position: relative;
+  display: flex;
+}
+
+form.composer .effort-menu {
+  left: 0;
+  right: auto;
+  width: 210px;
 }
 
 form.composer .model-summary span {
@@ -248,6 +327,46 @@ form.composer .permission-menu button {
   font-weight: var(--fw-500);
 }
 
+form.composer .model-picker {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+form.composer .model-menu {
+  left: 0;
+  right: auto;
+  width: max-content;
+  min-width: 200px;
+  max-width: min(320px, 80vw);
+}
+
+.model-menu-title {
+  display: block;
+  overflow: hidden;
+  padding: 5px 10px 6px;
+  color: var(--text-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+form.composer .model-menu button { gap: 16px; }
+
+.model-menu-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+form.composer .model-menu .model-menu-more {
+  margin-top: 5px;
+  border-top: 1px solid var(--border-color);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 form.composer .permission-option {
   display: grid;
   gap: 2px;
@@ -282,9 +401,13 @@ form.composer .send-button {
   border-radius: 50%;
 }
 
+form.composer .send-button:not(:disabled) {
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent-color) 28%, transparent);
+}
+
 form.composer .send-button svg {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
 }
 
 form.composer .composer-stop {
@@ -303,11 +426,42 @@ form.composer .composer-stop:hover {
   border-radius: 3px;
 }
 
+form.composer .send-button:has(span) {
+  width: auto;
+  padding: 0 12px;
+  border-radius: 16px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+form.composer .context-launcher .wb-launch { gap: 5px; }
+form.composer .context-launcher { position: static; }
+form.composer .context-popover {
+  left: auto;
+  right: 0;
+  /* Anchor above short drafts and keep the header in view as the draft grows. */
+  bottom: min(calc(100% + 8px), 18dvh);
+  max-height: min(560px, calc(82dvh - 48px));
+  max-width: 100%;
+}
+.thread-view[data-welcome=true] form.composer .context-popover { max-height: 38dvh; }
+form.composer .model-picker { min-width: 0; }
+form.composer .model-summary { max-width: min(220px, 30cqw); }
+@container (max-width: 600px) {
+  form.composer .composer-sep { display: none; }
+  form.composer .context-launcher button:not(.context-high) > span { display: none; }
+  form.composer .composer-right { flex-wrap: wrap; }
+  form.composer .composer-right .model-summary { max-width: 130px; }
+}
+
 .composer-hint {
   color: var(--text-muted);
   font-size: 11.5px;
   margin-right: 4px;
   white-space: nowrap;
+}
+
+.composer-hint-idle {
+  opacity: 0.72;
 }
 
 /* Attached file chips */
@@ -316,16 +470,18 @@ form.composer .composer-context-list {
   overflow: auto;
   overscroll-behavior: contain;
   padding: 12px 14px 0;
-  gap: 6px;
+  gap: 8px;
 }
 
 form.composer .composer-context-chip {
   width: fit-content;
   max-width: min(230px, 100%);
   grid-template-columns: 14px minmax(0, 1fr) 22px;
-  padding: 3px 4px 3px 9px;
-  gap: 6px;
-  border-radius: 8px;
+  padding: 5px 6px 5px 10px;
+  gap: 7px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent);
+  background: var(--surface-muted);
   color: var(--text-secondary);
 }
 
@@ -349,7 +505,6 @@ form.composer .composer-context-chip button {
     gap: 2px;
   }
 
-  form.composer .approval-mode svg:first-child,
   form.composer .composer-sep {
     display: none;
   }
@@ -359,9 +514,12 @@ form.composer .composer-context-chip button {
     font-size: 12px;
   }
 
-  form.composer .permission-menu {
+  form.composer .permission-menu:not(.model-menu) {
     left: -32px;
   }
+}
+@container (max-width: 380px) {
+  form.composer .approval-mode svg:first-child, form.composer .context-launcher button.wb-launch::after { display: none; }
 }
 
 /* One-off notice offering to move legacy project notes into CLAUDE.md. */
@@ -477,10 +635,271 @@ form.composer .group-mentions [aria-selected="true"] {
 .context-add-menu small { color: var(--text-muted); font-size: 11.5px; }
 .composer-context-name { display: grid; min-width: 0; }
 
-.group-mentions .skill-summary {
+.group-mentions .skill-summary,
+.group-mentions .file-mention-dir {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+form.composer .composer-expand-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+form.composer .composer-expand-btn:hover:not(:disabled),
+form.composer .composer-expand-btn[aria-pressed="true"] {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
 form.composer .group-mentions[aria-label="技能"] { grid-template-columns: minmax(0, 1fr); }
 .group-mentions[aria-label="技能"] strong { overflow-wrap: anywhere; text-align: left; }
+
+/* Mira-inspired quiet footer shelf directly below the floating composer */
+.thread-topbar .chat-project-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: min(200px, 42vw);
+  border-radius: 6px;
+  color: var(--text-muted);
+}
+
+.thread-topbar .chat-project-wrap[data-linked="true"] {
+  color: var(--text-secondary);
+}
+
+.thread-topbar .chat-project-wrap:hover:not(:has(select:disabled)) {
+  background: var(--surface-muted);
+  color: var(--text-primary);
+}
+
+.thread-topbar .chat-project-icon {
+  position: absolute;
+  left: 7px;
+  pointer-events: none;
+}
+
+.thread-topbar .chat-project-chevron {
+  position: absolute;
+  right: 6px;
+  pointer-events: none;
+}
+
+.thread-topbar select.chat-project {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0 20px 0 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: var(--fw-500);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.context-launcher .wb-launch.context-high { color: var(--danger); }
+.context-launcher .context-popover { left: auto; right: 0; width: min(420px, 75cqw); }
+
+/* Claude-style inline ghost text prediction inside the empty textarea */
+.composer-editor-wrap {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+
+form.composer textarea[data-has-ghost="true"]::placeholder {
+  color: transparent;
+}
+
+.composer-ghost {
+  position: absolute;
+  inset: 0;
+  padding: 12px 14px 5px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: none;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
+  opacity: 0.72;
+  overflow: hidden;
+}
+
+.composer-ghost-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.composer-ghost-tab {
+  flex: none;
+  margin-top: 2px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--border-color) 85%, transparent);
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.wb-queue {
+  display:flex; align-items:center;
+}
+.wb-queue button, .wb-launch {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: var(--fw-500);
+  cursor: pointer;
+}
+.wb-launch,
+.wb-queue {
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.wb-queue {
+  padding: 4px 8px;
+  gap: 4px;
+}
+
+.wb-queue span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-queue-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--accent-color);
+  border-radius: 6px;
+  padding: 3px 8px;
+  background: var(--surface-bg);
+  color: var(--text-primary);
+  font: inherit;
+  outline: none;
+}
+
+.wb-queue-list {
+  max-height: 130px;
+  overflow: auto;
+}
+
+.wb-queue .wb-queue-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+}
+
+.wb-queue-list .wb-queue-resume {
+  margin: 6px 8px;
+  padding: 5px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--surface-bg);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: var(--fw-500);
+  cursor: pointer;
+}
+
+.wb-queue-list .wb-queue-resume:hover:not(:disabled) { background: var(--surface-hover); }
+.wb-queue-list .wb-queue-resume:disabled { opacity: 0.55; cursor: not-allowed; }
+.resume-turn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--surface-bg);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.resume-turn > div { flex: 1; min-width: 0; }
+.resume-turn strong { color: var(--text-primary); margin-right: 10px; }
+.resume-turn button {
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 6px 10px;
+  background: var(--accent-soft, var(--surface-muted));
+  color: var(--accent-color);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  font-weight: var(--fw-600);
+  font-size: 12px;
+}
+.resume-turn button:hover {
+  border-color: currentColor;
+}
+
+/* Let the model name yield space before shrinking the action targets. */
+form.composer .composer-footer { flex-wrap: nowrap; gap: 4px; }
+form.composer .composer-left { flex: 1 1 auto; flex-wrap: nowrap; min-width: 0; gap: 3px; }
+form.composer .composer-right { flex: none; flex-wrap: nowrap; gap: 4px; }
+form.composer .model-picker { min-width: 0; flex: 0 1 auto; }
+form.composer .model-summary { max-width: min(100%, 220px); }
+form.composer .model-summary span { min-width: 0; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+form.composer :is(.permission-picker,.effort-picker,.context-add) { flex: none; }
+form.composer .approval-mode[data-mode=bypassPermissions] { color: var(--danger); }
+@container (width < 810px) {
+  form.composer .composer-hint { display: none; }
+}
+@container (width < 620px) {
+  form.composer :is(.model-summary,.approval-mode,.effort-pill) { padding-inline: 5px; gap: 3px; }
+  form.composer :is(.model-summary,.approval-mode,.effort-pill) svg:last-child,
+  form.composer .interrupt-send span { display: none; }
+  form.composer .interrupt-send::after { content: "打断"; }
+  form.composer .composer-footer { padding-inline: 5px; }
+}
+@container (width < 510px) {
+  form.composer :is(.effort-pill,.approval-mode) span { display: none; }
+  form.composer .approval-mode svg:first-child { display: block; }
+  form.composer .composer-right { gap: 2px; }
+}
+@container (width < 405px) {
+  form.composer .composer-footer:has(.interrupt-send) { flex-wrap: wrap; }
+  form.composer .composer-footer:has(.interrupt-send) .composer-right { margin-left: auto; }
+}
+
+/* Anchor menus to the form when picker-relative placement would clip them. */
+@container (width < 660px) {
+  form.composer :is(.permission-picker,.effort-picker,.model-picker) { position: static; }
+  form.composer .composer-footer .permission-menu {
+    left: 0;
+    right: auto;
+    max-width: 100%;
+    bottom: calc(100% + 6px);
+  }
+}

@@ -1,9 +1,10 @@
+import { appearanceThemes } from "./appearanceThemes";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const css = readFileSync("src/styles.css", "utf8");
 const BACKGROUNDS = ["app-bg", "panel-bg", "surface-bg", "surface-muted"];
-const THEMES = ["forest", "mint", "honey", "parchment", "gray", "ocean", "lavender", "sakura", "bean", "cream"];
+const THEMES = Object.keys(appearanceThemes);
 
 function variables(selector: string): Record<string, string> {
   const escaped = selector.replace(/[.[\]()]/g, "\\$&");
@@ -28,7 +29,7 @@ function contrast(a: string, b: string): number {
 const theme = (name: string, mode?: string) =>
   `.codex-window[data-theme="${name}"]${mode ? `[data-color-mode="${mode}"]` : ""}`;
 
-const BLOCKS = [".codex-window", ...THEMES.flatMap(name => [theme(name), theme(name, "dark"), theme(name, "system")])];
+const BLOCKS = [".codex-window", ...THEMES.flatMap(name => [theme(name), theme(name, "dark")])];
 
 describe("secondary and muted text stay readable in every theme", () => {
   it.each(BLOCKS)("%s", selector => {
@@ -41,10 +42,5 @@ describe("secondary and muted text stay readable in every theme", () => {
       expect(secondary, `secondary should stay clearly stronger than muted on ${background}`)
         .toBeGreaterThanOrEqual(muted * 1.15);
     }
-  });
-
-  it.each(THEMES)("%s: following the system matches the dark block", name => {
-    const [dark, system] = [variables(theme(name, "dark")), variables(theme(name, "system"))];
-    expect([system["text-secondary"], system["text-muted"]]).toEqual([dark["text-secondary"], dark["text-muted"]]);
   });
 });

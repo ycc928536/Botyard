@@ -5,7 +5,7 @@ const defaults = { palette: "K", sidebar: "B", newChat: "N", settings: ",", deta
 type Keys = typeof defaults;
 type Action = keyof Keys;
 const actions = Object.keys(defaults) as Action[];
-const labels: Keys = { palette: "命令面板", sidebar: "切换侧边栏", newChat: "新建会话", settings: "打开设置", details: "切换运行详情", panel: "切换右侧面板" };
+const labels: Keys = { palette: "搜索", sidebar: "切换侧边栏", newChat: "新建会话", settings: "打开设置", details: "切换运行详情", panel: "切换右侧面板" };
 const storageKey = "codebench.shortcuts.v1";
 
 export function shortcutLabel(key: string) {
@@ -47,14 +47,14 @@ export function matchesShortcut(event: KeyboardEvent, key: string) {
     !document.querySelector('[role="dialog"], dialog[open]');
 }
 
-export function useWorkbenchShortcuts(callbacks: Record<Exclude<Action, "palette">, () => void>) {
+export function useWorkbenchShortcuts(callbacks: Record<Exclude<Action, "palette">, () => void> & { palette?: () => void }) {
   const keys = useShortcutKeys();
   useEffect(() => {
     function handle(event: KeyboardEvent) {
-      const action = actions.find(id => id !== "palette" && matchesShortcut(event, keys[id]));
-      if (!action || action === "palette") return;
+      const action = actions.find(id => matchesShortcut(event, keys[id]));
+      if (!action || !callbacks[action]) return;
       event.preventDefault();
-      callbacks[action]();
+      callbacks[action]?.();
     }
     window.addEventListener("keydown", handle);
     return () => window.removeEventListener("keydown", handle);

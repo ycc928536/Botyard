@@ -84,7 +84,27 @@ function summarizeRun(state: RunState, event: AgentEvent): RunState["lastRun"] {
   }
   const reported = event.type === "result" ? event.durationMs : undefined;
   const measured = state.runStartedAt ? Date.now() - state.runStartedAt : 0;
-  return { durationMs: reported ?? measured, tools, files: state.changedFiles.length, failed: state.status === "error" };
+  const usage = event.type === "result" ? (event.contextUsage ?? state.contextUsage) : state.contextUsage;
+  // Tokens are this turn's actual consumption (turnTokens, computed upstream from the engine's
+  // raw usage), never context occupancy: undefined means unknown, not zero or a stand-in value.
+  // A non-result event (e.g. an error ending the run) falls back to whatever this *same* run's
+  // lastRun already reported — lastRun is cleared at the start of every run (see taskRunner.ts),
+  // so this can only be an earlier segment of the run now failing, never a stale, unrelated one.
+  const tokens = event.type === "result" && typeof event.turnTokens === "number" && Number.isFinite(event.turnTokens) && event.turnTokens >= 0
+    ? event.turnTokens
+    : state.lastRun?.tokens;
+  const contextPct = usage?.totalTokens && usage.maxTokens && usage.maxTokens > 0
+    ? Math.round((usage.totalTokens / usage.maxTokens) * 1000) / 10
+    : undefined;
+  return {
+    durationMs: reported ?? measured,
+    tools,
+    files: state.changedFiles.length,
+    failed: state.status === "error",
+    finishedAt: Date.now(),
+    ...(tokens !== undefined ? { tokens, tokensBasis: "turn" as const } : {}),
+    ...(contextPct !== undefined ? { contextPct } : {})
+  };
 }
 
 function reduceAgentEvent(state: RunState, event: AgentEvent): RunState {
@@ -153,6 +173,10 @@ function reduceAgentEvent(state: RunState, event: AgentEvent): RunState {
       };
     }
     case "result": {
+      // A silent synthetic result (a group run's aggregated usage) only carries turnTokens
+      // through to summarizeRun below; it must change nothing else — no transcript message,
+      // no status flip, no changedFiles override.
+      if (event.silent) return nextState;
       const resultChangedFiles = changedFilesFromValue(event.usage);
       const resultRecord = event as unknown as Record<string, unknown>;
       const subtype = stringField(resultRecord, "subtype") ?? "";
@@ -340,7 +364,7 @@ function isSidecarCommandEcho(text: string): boolean {
   return /^\$?\s*(pnpm|tsx|node)\b/.test(normalized) && normalized.includes("src/index.ts") && normalized.includes("{\"prompt\"");
 }
 
-function toolInputLabel(toolName: string, input: unknown): string | undefined {
+export function toolInputLabel(toolName: string, input: unknown): string | undefined {
   if (typeof input === "string") return input;
   if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
 

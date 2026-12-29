@@ -62,6 +62,33 @@ describe("settings panel destructive actions", () => {
     expect(screen.getByLabelText("编辑配置名称")).toHaveValue("备用 副本");
   });
 
+  it("switches, adds and removes the models of one configuration on its card", async () => {
+    render(<Harness />);
+    const add = async (name: string) => {
+      const field = screen.getByRole("textbox", { name: "搜索或输入模型 ID" });
+      fireEvent.change(field, { target: { value: name } });
+      await act(async () => { fireEvent.keyDown(field, { key: "Enter" }); });
+    };
+    await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "＋ 添加模型" })[1]!); });
+    await add("m3");
+    expect(state().activeModelProfileId).toBe("p2");
+    expect(state().modelProfiles[1]).toMatchObject({ model: "m3", models: ["m2", "m3"], apiKey: "sk" });
+    await click("m2");
+    expect(state().modelProfiles[1]!.model).toBe("m2");
+    await click("移除 m3");
+    expect(state().modelProfiles[1]!.models).toEqual(["m2"]);
+    expect(state().modelProfiles[0]!.model).toBe("m1");
+  });
+
+  it("closes only the add-model field on Escape", async () => {
+    const onClose = vi.fn();
+    render(<Harness onClose={onClose} />);
+    await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "＋ 添加模型" })[0]!); });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "搜索或输入模型 ID" }), { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "搜索或输入模型 ID" })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("focuses the MCP name when editing or starting a new server", async () => {
     render(<Harness />);
     await click("MCP", "tab");
@@ -128,4 +155,21 @@ describe("MCP secrets", () => {
     await click("MCP", "tab");
     expect(screen.getByText("密钥需要重新填写：API_TOKEN")).toBeInTheDocument();
   });
+});
+
+it("keeps existing notification preferences in General only", async () => {
+  localStorage.setItem("am.notify","1");
+  localStorage.setItem("am.soundNotify","0");
+  render(<Harness />);
+  await click("通用","tab");
+  expect(screen.getByLabelText("系统通知")).toBeChecked();
+  expect(screen.getByLabelText("任务提示音")).not.toBeChecked();
+  fireEvent.click(screen.getByLabelText("系统通知"));
+  fireEvent.click(screen.getByLabelText("任务提示音"));
+  expect(localStorage.getItem("am.notify")).toBe("0");
+  expect(localStorage.getItem("am.soundNotify")).toBe("1");
+  await click("运行","tab");
+  expect(screen.queryByLabelText("任务提示音")).toBeNull();
+  localStorage.removeItem("am.notify");
+  localStorage.removeItem("am.soundNotify");
 });

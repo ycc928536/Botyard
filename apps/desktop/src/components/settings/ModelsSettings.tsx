@@ -1,6 +1,19 @@
+import { useRef, useState } from "react";
 import type { ModelProfile, RunSettings } from "../../types/app";
-import { PlusIcon } from "../Icons";
+import { fetchModelList } from "../../services/modelList";
+import { PlusIcon, SearchIcon } from "../Icons";
+import { ProfileModels } from "../ProfileModels";
 import { profileLabel } from "./shared";
+
+const QUICK_PROVIDERS = [
+  { name: "DeepSeek", url: "https://api.deepseek.com/anthropic" },
+  { name: "月之暗面 Kimi", url: "https://api.moonshot.cn/anthropic" },
+  { name: "智谱 GLM", url: "https://open.bigmodel.cn/api/anthropic" },
+  { name: "通义千问 Qwen", url: "https://dashscope.aliyuncs.com/apps/anthropic" },
+  { name: "OpenRouter", url: "https://openrouter.ai/api" },
+  { name: "Anthropic 直连", url: "https://api.anthropic.com" },
+  { name: "MiniMax", url: "https://api.minimaxi.com/anthropic" }
+];
 
 /** Show just the host of a custom endpoint; the full URL stays in the tooltip. */
 function endpointLabel(baseUrl: string) {
@@ -17,27 +30,137 @@ export function ModelsSettings({
   disabled,
   settings,
   onAdd,
+  onQuickAdd,
   onDelete,
   onDuplicate,
   onEdit,
-  onSelect
+  onSelect,
+  onSelectModel,
+  onRemoveModel
 }: {
   disabled: boolean;
   settings: RunSettings;
   onAdd: () => void;
+  onQuickAdd?: (input: { name: string; baseUrl: string; apiKey: string; model: string; models: string[] }) => void;
   onDelete: (profileId: string) => void;
   onDuplicate: (profileId: string) => void;
   onEdit: (profile: ModelProfile) => void;
   onSelect: (profileId: string) => void;
+  /** Uses a model of this configuration, adding it first when it is new. */
+  onSelectModel: (profileId: string, model: string) => void;
+  onRemoveModel: (profileId: string, model: string) => void;
 }) {
   const count = settings.modelProfiles.length;
+  const [quickName, setQuickName] = useState("");
+  const [quickUrl, setQuickUrl] = useState("");
+  const [quickKey, setQuickKey] = useState("");
+  const [scanState, setScanState] = useState<{ busy: boolean; message?: string; error?: boolean }>({ busy: false });
+  const keyInputRef = useRef<HTMLInputElement>(null);
+
+  async function handleQuickScan() {
+    const baseUrl = quickUrl.trim();
+    const apiKey = quickKey.trim();
+    if (!baseUrl || !onQuickAdd || scanState.busy) return;
+    setScanState({ busy: true });
+    let hostName = quickName.trim();
+    if (!hostName) {
+      try { hostName = new URL(baseUrl).host.replace(/^api\./, ""); } catch { hostName = "自定义服务商"; }
+    }
+    try {
+      const models = await fetchModelList(baseUrl, apiKey);
+      const firstModel = models[0] ?? "";
+      onQuickAdd({ name: hostName, baseUrl, apiKey, model: firstModel, models });
+      setQuickName("");
+      setQuickUrl("");
+      setQuickKey("");
+      setScanState({ busy: false, message: `已接入「${hostName}」，扫描到 ${models.length} 个可用模型` });
+    } catch (error) {
+      setScanState({
+        busy: false,
+        error: true,
+        message: `扫描失败：${error instanceof Error ? error.message : String(error)}`
+      });
+    }
+  }
 
   return (
     <div className="settings-group model-profile-section">
+      {onQuickAdd && (
+        <section className="quick-provider-card" aria-label="快速接入服务商">
+          <div className="quick-provider-copy">
+            <strong>模型供应商</strong>
+            <small>填写接口地址和 API key，扫描出可用模型并一键接入</small>
+          </div>
+          <div className="quick-provider-row">
+            <label className="quick-field">
+              <span>接口地址</span>
+              <input
+                type="url"
+                aria-label="快速接入接口地址"
+                placeholder="https://api.example.com/v1"
+                disabled={disabled || scanState.busy}
+                value={quickUrl}
+                onChange={event => setQuickUrl(event.target.value)}
+              />
+            </label>
+            <label className="quick-field">
+              <span>API key</span>
+              <input
+                ref={keyInputRef}
+                type="password"
+                aria-label="快速接入 API key"
+                placeholder="sk-..."
+                disabled={disabled || scanState.busy}
+                value={quickKey}
+                onChange={event => setQuickKey(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === "Enter" && quickUrl.trim()) {
+                    event.preventDefault();
+                    void handleQuickScan();
+                  }
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              className="quick-scan-btn"
+              disabled={disabled || scanState.busy || !quickUrl.trim()}
+              onClick={() => { void handleQuickScan(); }}
+            >
+              <SearchIcon size={14} aria-hidden="true" />
+              {scanState.busy ? "扫描中…" : "扫描"}
+            </button>
+          </div>
+          <div className="quick-provider-presets" role="group" aria-label="常用服务商预设">
+            {QUICK_PROVIDERS.map(preset => (
+              <button
+                key={preset.name}
+                type="button"
+                className={quickUrl.trim() === preset.url ? "active" : ""}
+                disabled={disabled || scanState.busy}
+                onClick={() => {
+                  setQuickName(preset.name);
+                  setQuickUrl(preset.url);
+                  setScanState({ busy: false });
+                  requestAnimationFrame(() => keyInputRef.current?.focus());
+                }}
+              >
+                {preset.name}
+              </button>
+            ))}
+          </div>
+          {scanState.message && (
+            <p className={`quick-scan-status ${scanState.error ? "error" : ""}`} role="status">
+              {scanState.message}
+            </p>
+          )}
+        </section>
+      )}
+
       <div className="settings-group-heading model-profile-heading">
         <div>
-          <div className="settings-group-title">模型配置 <span>{count}</span></div>
-          <small>点击卡片切换当前使用的模型。编辑配置可测试连接、设置自动切换。</small>
+          <div className="settings-group-title">已接入 <span>{count}</span></div>
+          <small>一个配置对应一个服务商或中转站，共用地址和 Key，点模型即可切换。</small>
         </div>
         <button type="button" className="model-profile-add" disabled={disabled} onClick={onAdd}>
           <PlusIcon size={14} aria-hidden="true" />新增模型配置
@@ -59,7 +182,7 @@ export function ModelsSettings({
               data-selectable={!isActive && !disabled || undefined}
               key={profile.id}
               onClick={(event) => {
-                if (isActive || disabled || (event.target as HTMLElement).closest("button")) return;
+                if (isActive || disabled || (event.target as HTMLElement).closest("button, .profile-models")) return;
                 onSelect(profile.id);
               }}
             >
@@ -71,7 +194,6 @@ export function ModelsSettings({
                   {isActive ? <span className="profile-badge">当前启用</span> : null}
                 </div>
                 <div className="profile-card-meta">
-                  <code title={profile.model.trim() || "SDK 默认模型"}>{profile.model.trim() || "SDK 默认模型"}</code>
                   <span className="profile-endpoint" title={profile.baseUrl.trim() || undefined}>{endpointLabel(profile.baseUrl)}</span>
                   {backup && <span className="profile-badge muted">备用 · {backup.name || backup.model}</span>}
                   {missingKey ? (
@@ -103,6 +225,12 @@ export function ModelsSettings({
                     <path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.8v4M9.2 6.8v4" />
                   </svg>
                 </button>
+              </div>
+              <div className="profile-card-models">
+                <ProfileModels profile={profile} label={label} disabled={disabled}
+                  onSelect={model => onSelectModel(profile.id, model)}
+                  onAdd={model => onSelectModel(profile.id, model)}
+                  onRemove={model => onRemoveModel(profile.id, model)} />
               </div>
             </article>
           );

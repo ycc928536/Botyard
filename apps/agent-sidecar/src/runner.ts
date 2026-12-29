@@ -3,9 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ContextCategory, ContextUsage, ClaudeAgentEvent, ClaudeApprovalDecision, ClaudeTurnRequest, ClaudeMcpServerConfig, JsonValue } from "@app/protocol";
 import type { SDKUserMessage as ClaudeSdkUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { randomUUID } from "node:crypto";
-import { loadChatImages, userMessage } from "./chatImages.js";
-import { riskyCommand } from "./riskyCommand.js";
+import { filterRawSdkOptions, riskyCommand } from "@app/protocol";
 
 export type SDKUserMessage = ClaudeSdkUserMessage;
 
@@ -130,80 +128,9 @@ type PermissionResult =
     decisionClassification: "user_reject";
   };
 
-export type RunClaudeTurnDependencies = {
+export type SdkQueryDependencies = {
   approvalDecisions?: ApprovalDecisionWaiter;
-  query?: ClaudeQueryFunction;
-  /** Where pasted images are read from; tests point it elsewhere. */
-  attachmentsRoot?: string;
 };
-
-const DEFAULT_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
-const DEFAULT_TOTAL_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
-
-export async function runClaudeTurn(
-  request: ClaudeTurnRequest,
-  emit: ClaudeEventEmitter,
-  dependencies: RunClaudeTurnDependencies = {},
-): Promise<void> {
-  const query = dependencies.query ?? (await importSdkQuery());
-  let sessionId: string | undefined;
-  let hasReceivedPartialText = false;
-  const pendingToolInputs = new Map<string, { json: string; name?: string }>();
-  const emittedToolUseIds = new Set<string>();
-
-  const emitEvent = async (event: ClaudeAgentEvent) => {
-    await emit(event);
-  };
-
-  const scope = queryScope(request);
-  try {
-    const images = await loadChatImages(request.images ?? [], dependencies.attachmentsRoot);
-    // Image blocks can only be sent as a streamed user message.
-    const prompt = images.length
-      ? (async function* () { yield userMessage(request.prompt, randomUUID(), images); })()
-      : request.prompt;
-    const queryArgs = createSdkQueryArgs(request, prompt, dependencies, emitEvent, () => sessionId, scope.cwd);
-    const activeQuery = query(queryArgs);
-    const iterable = withInactivityTimeout(
-      withTotalTimeout(activeQuery, DEFAULT_TOTAL_TIMEOUT_MS),
-      DEFAULT_INACTIVITY_TIMEOUT_MS,
-    );
-    for await (const message of iterable) {
-      try {
-        checkProviderAuth(request, message, !hasReceivedPartialText && !emittedToolUseIds.size && !pendingToolInputs.size);
-      } catch (error) {
-        activeQuery.close?.();
-        throw error;
-      }
-      const mappedEvents = mapSdkMessage(message, request.id, sessionId, {
-        emittedToolUseIds,
-        pendingToolInputs,
-        suppressAssistantText: hasReceivedPartialText,
-        forwardSubagentText: request.forwardSubagentText,
-      });
-      for (const event of mappedEvents) {
-        if (event.type === "result" && activeQuery.getContextUsage) event.contextUsage = await contextSnapshot(activeQuery);
-        if (event.type === "session_start") {
-          sessionId = event.sessionId;
-        } else if ("sessionId" in event && event.sessionId) {
-          sessionId = event.sessionId;
-        }
-        if (event.type === "text_delta" && !event.parentToolUseId) {
-          hasReceivedPartialText = true;
-        }
-        await emitEvent(event);
-      }
-    }
-  } catch (error) {
-    await emitEvent({
-      type: "error",
-      sessionId,
-      message: error instanceof Error ? error.message : String(error),
-    });
-  } finally {
-    scope.dispose();
-  }
-}
 
 export function isProjectFree(request: ClaudeTurnRequest): boolean {
   return !request.cwd && Array.isArray(request.tools) && request.tools.length === 0;
@@ -225,7 +152,7 @@ export function queryScope(request: ClaudeTurnRequest) {
 export function createSdkQueryArgs(
   request: ClaudeTurnRequest,
   prompt: QueryArgs["prompt"],
-  dependencies: Pick<RunClaudeTurnDependencies, "approvalDecisions"> = {},
+  dependencies: SdkQueryDependencies = {},
   emit: ClaudeEventEmitter = () => undefined,
   getSessionId: () => string | undefined = () => undefined,
   isolatedCwd?: string,
@@ -353,42 +280,6 @@ function riskReason(request: ClaudeTurnRequest, toolName: string, input: Record<
   return toolName.toLowerCase() === "bash" && typeof input?.command === "string" ? riskyCommand(input.command) : undefined;
 }
 
-async function* withTotalTimeout<T>(source: AsyncIterable<T>, timeoutMs: number): AsyncIterable<T> {
-  const startedAt = Date.now();
-  const iterator = source[Symbol.asyncIterator]();
-  while (true) {
-    const remaining = timeoutMs - (Date.now() - startedAt);
-    if (remaining <= 0) {
-      throw new Error(`Agent turn exceeded total timeout of ${timeoutMs / 1000}s`);
-    }
-    const result = await Promise.race([
-      iterator.next(),
-      new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error(`Agent turn exceeded total timeout of ${timeoutMs / 1000}s`)), remaining);
-      }),
-    ]);
-    if (result.done) return;
-    yield result.value;
-  }
-}
-
-async function* withInactivityTimeout<T>(source: AsyncIterable<T>, timeoutMs: number): AsyncIterable<T> {
-  const iterator = source[Symbol.asyncIterator]();
-  while (true) {
-    const result = await Promise.race([
-      iterator.next(),
-      new Promise<never>((_, reject) => {
-        setTimeout(
-          () => reject(new Error(`Agent turn has been idle for ${timeoutMs / 1000}s; terminating to prevent hang`)),
-          timeoutMs,
-        );
-      }),
-    ]);
-    if (result.done) return;
-    yield result.value;
-  }
-}
-
 export function checkProviderAuth(request: ClaudeTurnRequest, message: unknown, beforeWork=false) {
   const record = asRecord(message);
   // Use typed SDK failures only. Ordinary assistant text may quote an API error.
@@ -447,8 +338,12 @@ function buildSdkEnv(request: ClaudeTurnRequest): Record<string, string | undefi
 }
 
 function advancedSdkOptions(request: ClaudeTurnRequest): Record<string, unknown> {
-  return stripUndefined({
-    ...request.sdkOptions,
+  const raw = filterRawSdkOptions(request.sdkOptions);
+  // Restricted turns must not inherit sandbox exceptions from user JSON.
+  if (request.permissionMode === "plan" || (Array.isArray(request.tools) && !request.tools.length)) {
+    delete raw.sandbox;
+  }
+  const explicit = stripUndefined({
     additionalDirectories: request.additionalDirectories,
     tools: request.tools,
     toolAliases: request.toolAliases,
@@ -490,6 +385,7 @@ function advancedSdkOptions(request: ClaudeTurnRequest): Record<string, unknown>
     planModeInstructions: request.planModeInstructions,
     allowDangerouslySkipPermissions: request.allowDangerouslySkipPermissions,
   });
+  return { ...raw, ...explicit };
 }
 
 function stripUndefined(record: Record<string, unknown>): Record<string, unknown> {
@@ -577,6 +473,7 @@ export function mapSdkMessage(
       durationMs: numberValue(message.duration_ms),
       totalCostUsd: numberValue(message.total_cost_usd),
       usage: valueIfPresent(message.usage),
+      modelUsage: valueIfPresent(message.modelUsage),
     };
 
     const events: ClaudeAgentEvent[] = [resultEvent];

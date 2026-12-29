@@ -27,7 +27,8 @@ export function deleteGroup(state: WorkspaceState, groupId: string, waiting: Set
 export function deleteGroupSession(state: WorkspaceState, id: string, waiting: Set<string>, freshId: string, empty: RunState) {
   const item = state.chats?.find(chat => chat.id === id);
   const ids = new Set([id]);
-  if (!item?.team || state.outbox?.[id]?.length || groupBlocked(state, ids, waiting)) return state;
+  if (!item || state.outbox?.[id]?.length || groupBlocked(state, ids, waiting)) return state;
+  if (!item.team) return item.botId || item.botMain ? state : removeSessions(state, ids);
   const groupId = item.groupId ?? id;
   const sibling = groupThreads(state, groupId).find(chat => chat.id !== id);
   const next = removeSessions(state, ids);

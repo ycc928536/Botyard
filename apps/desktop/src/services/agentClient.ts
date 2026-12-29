@@ -8,6 +8,7 @@ import type {
   SidecarEnvelope
 } from "@app/protocol";
 import { asRecord, changedFilesFromValue } from "../utils/changedFiles";
+import { redactSecrets } from "../utils/redaction";
 
 export { changedFilesFromValue };
 
@@ -15,7 +16,14 @@ export type AgentSubmitRequest = ClaudeTurnRequest & {
   threadId: string;
 };
 
-export type AgentEvent = ClaudeAgentEvent & {scope?:string; worker?:string};
+export type AgentEvent = ClaudeAgentEvent & {
+  scope?: string;
+  worker?: string;
+  /** This turn's actual token consumption, computed from the engine's raw usage; set just before the event reaches the transcript reducer. Absent/undefined means unknown, never a stand-in for 0. */
+  turnTokens?: number;
+  /** A synthetic "result" carrying only turnTokens (e.g. a group run's aggregated usage) through the normal lastRun pipeline; must never add a transcript message of its own. */
+  silent?: boolean;
+};
 
 export type AgentClient = {
   submit(request: AgentSubmitRequest): AsyncIterable<AgentEvent>;
@@ -28,6 +36,10 @@ export type AgentClient = {
   rewindPreview?(runId: string, userMessageId: string): Promise<JsonValue | undefined>;
   rewindApply?(runId: string, userMessageId: string): Promise<JsonValue | undefined>;
   cancelRun?(runId: string): Promise<void>;
+  /** Gets the engine ready in the background, so the next message starts sooner. Never fails. */
+  prepare?(cwd: string): Promise<void>;
+  /** Subscribes to post-turn Claude SDK `prompt_suggestion` events for inline ghost text. */
+  onPromptSuggestion?(listener: (threadId: string, suggestion: string) => void): () => void;
   approve?(decision: ClaudeApprovalDecision): Promise<void>;
   cancel?(threadId?: string): Promise<void>;
 };
@@ -97,7 +109,11 @@ type PendingControl = {
   deferred: Deferred<JsonValue | undefined>;
 };
 
+/** Enough of stderr to explain a crash, without flooding the conversation. */
+const STDERR_TAIL_LIMIT = 2_000;
+
 type SidecarConnection = {
+  stderrTail: string;
   child?: SidecarChild;
   parser: ReturnType<typeof createSidecarEnvelopeParser>;
   closed: boolean;
@@ -120,6 +136,8 @@ export function createTauriSidecarClient(
   let connecting: Promise<SidecarConnection> | undefined;
   let activeRunId: string | undefined;
   const streams = new Map<string, RunStream>();
+  const recentRunThreads = new Map<string, string>();
+  const promptSuggestionListeners = new Set<(threadId: string, suggestion: string) => void>();
   const pendingControls = new Map<string, PendingControl>();
   const approvalRuns = new Map<string, string>();
 
@@ -157,6 +175,9 @@ export function createTauriSidecarClient(
   const completeRun = (runId: string, error?: unknown) => {
     const stream = streams.get(runId);
     if (!stream) return;
+    recentRunThreads.set(runId, stream.threadId);
+    const cleanupTimer = setTimeout(() => recentRunThreads.delete(runId), 30_000);
+    (cleanupTimer as { unref?: () => void }).unref?.();
     streams.delete(runId);
     scheduleIdleShutdown();
     clearTimeout(stream.timeoutId);
@@ -186,6 +207,15 @@ export function createTauriSidecarClient(
 
   const routeEnvelope = (envelope: SidecarEnvelope) => {
     if (envelope.type === "event") {
+      if (envelope.event.type === "sdk_message" && envelope.event.messageType === "prompt_suggestion") {
+        const payload = asRecord(envelope.event.payload);
+        const suggestion = typeof payload?.suggestion === "string" ? payload.suggestion.trim() : "";
+        const threadId = streams.get(envelope.runId)?.threadId ?? recentRunThreads.get(envelope.runId);
+        if (suggestion && threadId) {
+          for (const listener of promptSuggestionListeners) listener(threadId, suggestion);
+        }
+        return;
+      }
       const stream = streams.get(envelope.runId);
       if (!stream) return;
       clearTimeout(stream.timeoutId);
@@ -229,17 +259,15 @@ export function createTauriSidecarClient(
       const currentConnection = {} as SidecarConnection;
       currentConnection.closed = false;
       currentConnection.writes = 0;
+      currentConnection.stderrTail = "";
       currentConnection.parser = createSidecarEnvelopeParser((envelope) => routeEnvelope(envelope));
       command.stdout.on("data", (chunk) => {
         if (!currentConnection.closed) currentConnection.parser.push(chunk);
       });
+      // stderr also carries harmless SDK and Node warnings, so it never fails a run by itself.
+      // Real failures arrive as protocol errors or a process exit, which quotes this tail.
       command.stderr.on("data", (chunk) => {
-        if (currentConnection.closed) return;
-        const message = chunk.trim();
-        if (!message) return;
-        for (const stream of streams.values()) {
-          stream.queue.push({ type: "error", message });
-        }
+        currentConnection.stderrTail = (currentConnection.stderrTail + chunk).slice(-STDERR_TAIL_LIMIT * 2);
       });
       command.on("error", (message) => {
         failConnection(currentConnection, new Error(unknownErrorMessage(message, "Sidecar command failed")));
@@ -247,7 +275,9 @@ export function createTauriSidecarClient(
       command.on("close", ({ code, signal }) => {
         clearTimeout(currentConnection.shutdownTimer);
         const suffix = `${code !== 0 ? ` with code ${code ?? "null"}` : ""}${signal ? ` and signal ${signal}` : ""}`;
-        failConnection(currentConnection, new Error(`Sidecar exited${suffix}`));
+        // Redact before cutting, so a secret cannot lose the prefix that identifies it.
+        const detail = suffix ? redactSecrets(currentConnection.stderrTail).trim().slice(-STDERR_TAIL_LIMIT) : "";
+        failConnection(currentConnection, new Error(`Sidecar exited${suffix}${detail ? `\n${detail}` : ""}`));
       });
 
       try {
@@ -367,6 +397,10 @@ export function createTauriSidecarClient(
       return (await requestControl(runId, "rewind_apply", { userMessageId })).promise;
     },
     cancelRun,
+    onPromptSuggestion(listener) {
+      promptSuggestionListeners.add(listener);
+      return () => { promptSuggestionListeners.delete(listener); };
+    },
     async approve(decision) {
       const runId = approvalRuns.get(decision.approvalId) ?? activeRunId;
       if (!runId) return;

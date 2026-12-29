@@ -1,17 +1,19 @@
-import { useRef, useState } from "react";
+import { useImperativeHandle, useRef, type Ref, useState } from "react";
 
-export function ChatTitle({ title, workspace, onRename }: {
-  title: string; workspace: string; onRename: (title: string) => void;
+export function ChatTitle({ title, ref, onRename }: {
+  title: string; ref: Ref<() => void>; onRename: (title: string) => void;
 }) {
   const [draft, setDraft] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
+  function rename() {
+    setDraft(title);
+    dialog.current?.showModal();
+    requestAnimationFrame(() => dialog.current?.querySelector("input")?.select());
+  }
+  useImperativeHandle(ref, () => rename, [title]);
   return <div className="chat-title">
-    <small>{workspace}</small>
-    <button type="button" aria-label="重命名会话" title={title + " · 点击重命名"} onClick={() => {
-      setDraft(title);
-      dialog.current?.showModal();
-      requestAnimationFrame(() => dialog.current?.querySelector("input")?.select());
-    }}>
+    <button type="button" aria-label="重命名会话" title={title + " · 双击重命名"}
+      onDoubleClick={rename} onClick={event => { if (event.detail === 0) rename(); }}>
       <strong>{title}</strong>
       <svg width="13" height="13" viewBox="0 0 16 16" stroke="currentColor" fill="none" aria-hidden="true">
         <path d="m3 10 8-8 3 3-8 8-4 1zM9 4l3 3" />

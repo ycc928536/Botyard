@@ -9,31 +9,19 @@ import type {
   RunSettingsUpdater
 } from "../../types/app";
 import { defaultRunSettings } from "../../constants";
+import { appearanceThemes, colorModes } from "../../appearanceThemes";
 import "./appearanceSettings.css";
 
-type ThemePreset = {
-  id: AppearanceTheme;
-  label: string;
-};
+const themes = Object.keys(appearanceThemes) as AppearanceTheme[];
+const previewCount = 4;
+const colorModeOptions = Object.keys(colorModes) as AppearanceColorMode[];
 
-const themePresets: ThemePreset[] = [
-  { id: "forest", label: "森林" },
-  { id: "mint", label: "薄荷" },
-  { id: "honey", label: "蜜蜂" },
-  { id: "parchment", label: "羊皮纸" },
-  { id: "gray", label: "石墨灰" },
-  { id: "ocean", label: "海蓝" },
-  { id: "lavender", label: "紫藤" },
-  { id: "sakura", label: "樱粉" },
-  { id: "bean", label: "护眼·豆绿" },
-  { id: "cream", label: "护眼·米黄" }
-];
-
-const colorModeOptions: { id: AppearanceColorMode; label: string }[] = [
-  { id: "light", label: "浅色" },
-  { id: "dark", label: "深色" },
-  { id: "system", label: "跟随系统" }
-];
+// Keep both the selected theme and the search result visible in the collapsed gallery.
+function featuredThemes(selected: AppearanceTheme, searchField?: string) {
+  const pinned = themes.filter(id => id === selected || appearanceThemes[id] === searchField);
+  const rest = themes.filter(id => !pinned.includes(id)).slice(0, previewCount - pinned.length);
+  return themes.filter(id => pinned.includes(id) || rest.includes(id));
+}
 
 const fontStyleOptions: { id: AppearanceFontFamily; label: string }[] = [
   { id: "sans", label: "无衬线（默认）" },
@@ -85,8 +73,31 @@ function ColorModeIcon({ mode }: { mode: AppearanceColorMode }) {
   );
 }
 
-export function AppearanceSettings({ settings, onChange }: { settings: RunSettings; onChange: (updater: RunSettingsUpdater) => void }) {
+function ThemePreview({ theme, compact }: { theme: AppearanceTheme; compact: boolean }) {
+  if (compact) return <span className="theme-preview theme-palette" data-theme={theme} aria-hidden="true" />;
+  return (
+    <span className="theme-preview" data-theme={theme} aria-hidden="true">
+      <span className="theme-preview-nav">
+        <i /><i /><i />
+      </span>
+      <span className="theme-preview-chat">
+        <i className="theme-preview-question" />
+        <i className="theme-preview-response" />
+        <i className="theme-preview-composer" />
+      </span>
+    </span>
+  );
+}
+
+type AppearanceProps = {
+  settings: RunSettings;
+  onChange: (updater: RunSettingsUpdater) => void;
+  searchField?: string;
+};
+
+export function AppearanceSettings({ settings, onChange, searchField }: AppearanceProps) {
   const { appearance } = settings;
+  const [expanded, setExpanded] = useState(false);
   const [systemFonts, setSystemFonts] = useState<string[]>([]);
   const patchAppearance = (delta: Partial<AppearanceValue>) =>
     onChange((current) => ({ ...current, appearance: { ...current.appearance, ...delta } }));
@@ -106,73 +117,75 @@ export function AppearanceSettings({ settings, onChange }: { settings: RunSettin
   const curatedIds = new Set([...fontStyleOptions, ...curatedFontOptions].map((item) => item.id.toLowerCase()));
   const extraSystemFonts = systemFonts.filter((name) => !curatedIds.has(name.toLowerCase()));
 
-  const previewTone = appearance.colorMode === "dark" ? "dark" : "light";
+  const visibleThemes = expanded ? themes : featuredThemes(appearance.theme, searchField);
 
   return (
     <div className="settings-stack appearance-page">
-      <div className="appearance-section-label">界面样式</div>
-
       <section className="settings-card appearance-sheet">
-        {/* 主题模式 */}
-        <div className="appearance-row appearance-theme-block">
-          <div className="appearance-row-head">
-            <div className="appearance-row-copy">
-              <h3>主题模式</h3>
-              <p>选择界面主题和亮暗模式。</p>
-            </div>
-
-            <div className="appearance-mode-select-wrap">
-              <span className="appearance-mode-icon"><ColorModeIcon mode={appearance.colorMode} /></span>
-              <select
-                aria-label="亮暗模式"
-                className="appearance-select appearance-mode-select"
-                value={appearance.colorMode}
-                onChange={(event) => patchAppearance({ colorMode: event.target.value as AppearanceColorMode })}
-              >
-                {colorModeOptions.map((item) => (
-                  <option key={item.id} value={item.id}>{item.label}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="theme-options appearance-theme-cards" role="group" aria-label="主题模式" data-preview-tone={previewTone}>
-            {themePresets.map(({ id, label }) => {
-              const active = appearance.theme === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  className={`theme-card-btn ${active ? "active" : ""}`}
-                  aria-label={label}
-                  aria-pressed={active}
-                  onClick={() => patchAppearance({ theme: id, accentColor: "auto" })}
-                >
-                  <span className={`theme-card-preview theme-preview-${id} ${active ? "active" : ""}`} aria-hidden="true">
-                    <span className="theme-preview-top">
-                      <span className="theme-preview-bars">
-                        <i className="bar-accent" />
-                        <i className="bar-subtle" />
-                      </span>
-                      <span className={`theme-preview-radio ${active ? "checked" : ""}`} />
-                    </span>
-                    <span className="theme-preview-sheet">
-                      <i className="line-primary" />
-                      <i className="line-secondary" />
-                    </span>
-                  </span>
-                  <span className="theme-card-label">{label}</span>
-                </button>
-              );
-            })}
+        <div className="appearance-row appearance-inline-row appearance-mode-row">
+          <h3>显示模式</h3>
+          <div className="appearance-modes" role="radiogroup" aria-label="显示模式">
+            {colorModeOptions.map(id => (
+              <label key={id}>
+                <input
+                  type="radio"
+                  aria-label={colorModes[id]}
+                  name="appearance-color-mode"
+                  value={id}
+                  checked={appearance.colorMode === id}
+                  onChange={() => patchAppearance({ colorMode: id })}
+                />
+                <span><ColorModeIcon mode={id} />{colorModes[id]}</span>
+              </label>
+            ))}
           </div>
         </div>
+        <div className="appearance-row">
+          <div className="appearance-row-head">
+            <h3>配色主题</h3>
+            <button
+              type="button"
+              className="theme-expand"
+              aria-expanded={expanded}
+              aria-controls="appearance-themes"
+              onClick={() => setExpanded(!expanded)}
+            >
+              {expanded ? "收起主题" : "更多主题"}
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m4 6 4 4 4-4" />
+              </svg>
+            </button>
+          </div>
+          <div className="theme-options" id="appearance-themes" role="group" aria-label="配色主题">
+            {visibleThemes.map((id, index) => (
+              <button
+                key={id}
+                type="button"
+                className={index < previewCount ? "theme-card" : "theme-card compact"}
+                aria-label={appearanceThemes[id]}
+                aria-pressed={appearance.theme === id}
+                onClick={() => patchAppearance({ theme: id, accentColor: "auto" })}
+              >
+                <ThemePreview theme={id} compact={index >= previewCount} />
+                <span className="theme-card-label">
+                  {appearanceThemes[id]}
+                  {appearance.theme === id && (
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="m3 8 3 3 7-7" />
+                    </svg>
+                  )}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
 
+      <section className="settings-card appearance-sheet">
         {/* 字体 */}
         <div className="appearance-row appearance-inline-row">
           <div className="appearance-row-copy">
-            <h3>字体</h3>
-            <p>支持通用风格、精选字体与本机已安装的所有系统字体。</p>
+            <h3>界面字体</h3>
           </div>
           <select
             aria-label="字体"
@@ -222,7 +235,7 @@ export function AppearanceSettings({ settings, onChange }: { settings: RunSettin
         <div className="appearance-row appearance-inline-row">
           <div className="appearance-row-copy">
             <h3>文字调细</h3>
-            <p>减轻标题、按钮和列表里的粗字。</p>
+            <p>降低标题、按钮和列表的字重。</p>
           </div>
           <label className="appearance-switch">
             <input
@@ -239,7 +252,7 @@ export function AppearanceSettings({ settings, onChange }: { settings: RunSettin
         <div className="appearance-row appearance-inline-row">
           <div className="appearance-row-copy">
             <h3>紧凑模式</h3>
-            <p>减少列表、卡片与消息间距，同屏显示更多内容。</p>
+            <p>缩小列表和消息间距。</p>
           </div>
           <label className="appearance-switch">
             <input
@@ -256,7 +269,7 @@ export function AppearanceSettings({ settings, onChange }: { settings: RunSettin
         <div className="appearance-row appearance-inline-row">
           <div className="appearance-row-copy">
             <h3>恢复默认外观</h3>
-            <p>将主题、亮暗模式与排版设置还原为默认配置。</p>
+            <p>还原配色、显示模式和排版。</p>
           </div>
           <button
             type="button"

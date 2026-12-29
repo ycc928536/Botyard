@@ -5,6 +5,23 @@ import { PERMISSION_MODE_OPTIONS } from "../../constants";
 import { JsonOptions } from "./JsonOptions";
 import { JsonField } from "./JsonField";
 import { localPluginPaths, pluginsMode, formatLocalPlugins } from "./shared";
+import {
+  EDITOR_OPTIONS,
+  TERMINAL_OPTIONS,
+  getPreferredEditor,
+  setPreferredEditor,
+  getPreferredTerminal,
+  setPreferredTerminal,
+  type PreferredEditor,
+  type PreferredTerminal
+} from "../../utils/toolPreferences";
+import {
+  addPromptTemplate,
+  deletePromptTemplate,
+  loadPromptTemplates,
+  resetPromptTemplates,
+  type PromptTemplate
+} from "../../utils/promptTemplates";
 import "./runSettings.css";
 
 const COMMON_TOOLS = ["Read", "Edit", "Write", "Bash", "Glob", "Grep", "WebSearch", "WebFetch"] as const;
@@ -61,6 +78,12 @@ export function RunSettingsView({
   const pluginCount = parsedPluginPaths?.length ?? 0;
 
   const [maxTurnsDraft, setMaxTurnsDraft] = useState<string | null>(null);
+  const [preferredEditor, setEditorState] = useState<PreferredEditor>(() => getPreferredEditor());
+  const [preferredTerminal, setTerminalState] = useState<PreferredTerminal>(() => getPreferredTerminal());
+  const [templates, setTemplates] = useState<PromptTemplate[]>(() => loadPromptTemplates());
+  const [tplCmd, setTplCmd] = useState("");
+  const [tplTitle, setTplTitle] = useState("");
+  const [tplContent, setTplContent] = useState("");
   const activeToolList = parseCsvList(settings[toolChipTarget]);
 
   return (
@@ -171,6 +194,128 @@ export function RunSettingsView({
                 onChange={(e) => onUpdate("systemPrompt", e.target.value)}
               />
             </label>
+          </section>
+
+          <section className="settings-card">
+            <div className="settings-card-head">
+              <div>
+                <h3>外部工具</h3>
+                <p>自定义会话内一键打开的编辑器与终端</p>
+              </div>
+            </div>
+
+            <div className="settings-row-2col">
+              <label className="settings-field">
+                <span>默认外部编辑器</span>
+                <select
+                  aria-label="默认外部编辑器"
+                  value={preferredEditor}
+                  onChange={(e) => {
+                    const next = e.target.value as PreferredEditor;
+                    setEditorState(next);
+                    setPreferredEditor(next);
+                  }}
+                >
+                  {EDITOR_OPTIONS.map(option => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+                <small>点击预览栏或底栏编辑器按钮时优先调用</small>
+              </label>
+
+              <label className="settings-field">
+                <span>默认终端</span>
+                <select
+                  aria-label="默认终端"
+                  value={preferredTerminal}
+                  onChange={(e) => {
+                    const next = e.target.value as PreferredTerminal;
+                    setTerminalState(next);
+                    setPreferredTerminal(next);
+                  }}
+                >
+                  {TERMINAL_OPTIONS.map(option => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+                <small>点击「打开终端」时进入当前项目或隔离工作区</small>
+              </label>
+            </div>
+
+          </section>
+
+          <section className="settings-card">
+            <div className="settings-card-head">
+              <div>
+                <h3>快捷指令与提示词模板（/）</h3>
+                <p>在任意会话输入框键入 <code>/</code> 快速插入常用提示词，无需重复手打</p>
+              </div>
+              <button
+                type="button"
+                className="settings-inline-link"
+                onClick={() => setTemplates(resetPromptTemplates())}
+              >
+                恢复默认
+              </button>
+            </div>
+
+            <div className="settings-template-list">
+              {templates.map(item => (
+                <div className="settings-template-row" key={item.id}>
+                  <div className="settings-template-info">
+                    <strong>/{item.command}</strong>
+                    <span>{item.title}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="settings-inline-link"
+                    aria-label={`删除模板 ${item.command}`}
+                    onClick={() => setTemplates(current => deletePromptTemplate(current, item.id))}
+                  >
+                    删除
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="settings-template-add">
+              <div className="settings-row-2col">
+                <input
+                  aria-label="模板指令名"
+                  placeholder="指令名（如：refactor）"
+                  value={tplCmd}
+                  onChange={e => setTplCmd(e.target.value)}
+                />
+                <input
+                  aria-label="模板标题"
+                  placeholder="简短说明（如：结构重构建议）"
+                  value={tplTitle}
+                  onChange={e => setTplTitle(e.target.value)}
+                />
+              </div>
+              <textarea
+                aria-label="模板提示词正文"
+                rows={2}
+                placeholder="输入模板提示词正文…"
+                value={tplContent}
+                onChange={e => setTplContent(e.target.value)}
+              />
+              <div>
+                <button
+                  type="button"
+                  className="settings-mini-btn"
+                  disabled={!tplCmd.trim() || !tplContent.trim()}
+                  onClick={() => {
+                    setTemplates(current => addPromptTemplate(current, { command: tplCmd, title: tplTitle, content: tplContent }));
+                    setTplCmd("");
+                    setTplTitle("");
+                    setTplContent("");
+                  }}
+                >
+                  ＋ 添加快捷指令
+                </button>
+              </div>
+            </div>
           </section>
         </>
       )}

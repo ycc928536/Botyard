@@ -117,7 +117,9 @@ const CASES: Record<keyof RunSettings, Case> = {
   executableArgs: request("executableArgs", "--smol", { executableArgs: ["--smol"] }),
   toolConfig: request("toolConfig", "{\"c\":3}", { toolConfig: { c: 3 } }),
   planModeInstructions: request("planModeInstructions", "audit-plan", { planModeInstructions: "audit-plan" }),
-  sdkOptionsJson: request("sdkOptionsJson", "{\"strictMcpConfig\":true}", { sdkOptions: { strictMcpConfig: true } })
+  sdkOptionsJson: request("sdkOptionsJson", "{\"strictMcpConfig\":true}", { sdkOptions: { strictMcpConfig: true } }),
+  // Only affects whether a save may safely delete a secret; it has no effect on an SDK run.
+  secretsUnavailable: { set: { secretsUnavailable: true } }
 };
 
 async function launch(patch: Partial<RunSettings>, pathlessProject?: true) {

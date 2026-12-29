@@ -191,7 +191,7 @@ export function McpSettingsView({
                       ) : probeState[server.id].ok ? (
                         <span>✓ 连接成功 · {probeState[server.id].toolCount} 个工具可用</span>
                       ) : (
-                        <span>✗ 连接失败：{probeState[server.id].error ?? probeState[server.id].stderr ?? "未知错误"}</span>
+                        <span>✗ 连接失败：{probeState[server.id].error ?? "未知错误"}</span>
                       )}
                     </div>
                   ) : null}

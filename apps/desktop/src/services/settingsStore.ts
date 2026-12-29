@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { isAppearanceTheme } from "../appearanceThemes";
 import type { AppearanceSettings, McpServerConfig, ModelProfile, RunSettings } from "../types/app";
 import { isSecretKeyName, isSecretValue } from "../utils/redaction";
 
@@ -6,8 +7,10 @@ const RUN_SETTINGS_STORAGE_KEY = "codebench.runSettings";
 export const REDACTED_ENV_VALUE = "[redacted]";
 
 export function sanitizeSettingsForStorage(settings: RunSettings): RunSettings {
+  // Derived from this load attempt only; localStorage is not the place for it.
+  const { secretsUnavailable: _secretsUnavailable, ...rest } = settings;
   return {
-    ...settings,
+    ...rest,
     modelProfiles: settings.modelProfiles.map((profile) => ({
       ...profile,
       apiKey: ""
@@ -46,6 +49,7 @@ export function normalizeRunSettings(parsed: Partial<RunSettings>, defaults: Run
       id: typeof profile.id === "string" ? profile.id : `profile-${Date.now()}`,
       name: typeof profile.name === "string" ? profile.name : "",
       model: typeof profile.model === "string" ? profile.model : "",
+      ...(Array.isArray(profile.models) ? {models:[...new Set(profile.models.filter((id): id is string => typeof id === "string" && !!id.trim()).map(id => id.trim()))]} : {}),
       ...(typeof profile.failoverId==="string" && profile.failoverId && profile.failoverId!==profile.id ? {failoverId:profile.failoverId} : {}),
       fallbackModel: typeof profile.fallbackModel === "string" ? profile.fallbackModel : "",
       baseUrl: typeof profile.baseUrl === "string" ? profile.baseUrl : "",
@@ -113,7 +117,8 @@ export function normalizeRunSettings(parsed: Partial<RunSettings>, defaults: Run
     executableArgs: stringSetting(parsed.executableArgs, defaults.executableArgs),
     toolConfig: stringSetting(parsed.toolConfig, defaults.toolConfig),
     planModeInstructions: stringSetting(parsed.planModeInstructions, defaults.planModeInstructions),
-    sdkOptionsJson: stringSetting(parsed.sdkOptionsJson, defaults.sdkOptionsJson)
+    sdkOptionsJson: stringSetting(parsed.sdkOptionsJson, defaults.sdkOptionsJson),
+    secretsUnavailable: parsed.secretsUnavailable === true
   };
 }
 
@@ -156,10 +161,7 @@ function normalizeAppearanceSettings(value: Partial<AppearanceSettings> | undefi
 }
 
 function normalizeTheme(value: unknown, fallback: AppearanceSettings["theme"]): AppearanceSettings["theme"] {
-  if (value === "forest" || value === "mint" || value === "honey" || value === "parchment" ||
-    value === "gray" || value === "ocean" || value === "lavender" || value === "sakura" || value === "bean" || value === "cream") {
-    return value;
-  }
+  if (isAppearanceTheme(value)) return value;
   if (value === "sage") return "forest";
   if (value === "nord" || value === "midnight") return "mint";
   if (value === "warm" || value === "rose-light" || value === "plum") return "parchment";
@@ -197,11 +199,22 @@ export async function loadRunSettings(defaults: RunSettings): Promise<RunSetting
     const settings = await invoke<Partial<RunSettings> | null>("load_run_settings");
     return settings ? normalizeRunSettings(settings, defaults) : loadRunSettingsFallback(defaults);
   } catch {
-    return loadRunSettingsFallback(defaults);
+    // The command itself failed, not just a missing row: the keychain may be unreadable too,
+    // so the fallback must not let a later save treat an unread apiKey as cleared.
+    return { ...loadRunSettingsFallback(defaults), secretsUnavailable: true };
   }
 }
 
 export async function persistRunSettings(settings: RunSettings): Promise<void> {
+  // Saves run one after another: an older one finishing last would undo the newer.
+  const save = pendingSettingsSave.then(() => saveRunSettings(settings));
+  pendingSettingsSave = save;
+  return save;
+}
+
+let pendingSettingsSave: Promise<void> = Promise.resolve();
+
+async function saveRunSettings(settings: RunSettings): Promise<void> {
   const sanitizedSettings = sanitizeSettingsForStorage(settings);
 
   try {

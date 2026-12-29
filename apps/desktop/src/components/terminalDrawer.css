@@ -1,0 +1,194 @@
+.terminal-drawer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  height: 215px;
+  border-top: 1px solid var(--border-color);
+  background: var(--surface-bg);
+  z-index: 10;
+}
+
+.terminal-drawer-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--surface-muted);
+}
+
+.terminal-preset-btn,
+.terminal-action-btn {
+  height: 23px;
+  padding: 0 7px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--surface-bg);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: var(--fw-500);
+  cursor: pointer;
+}
+
+.terminal-preset-btn {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.terminal-preset-btn:hover:not(:disabled),
+.terminal-action-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.terminal-drawer-log {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+}
+
+.terminal-empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-family: system-ui, sans-serif;
+  font-size: 12px;
+}
+
+.terminal-entry {
+  display: grid;
+  gap: 4px;
+}
+
+.terminal-entry-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+}
+
+.terminal-entry-head code {
+  font-weight: var(--fw-600);
+  overflow-wrap: anywhere;
+}
+
+.terminal-entry-head small {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.terminal-exit {
+  flex: none;
+  white-space: nowrap;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: var(--fw-600);
+}
+
+.terminal-exit.stopped { color: var(--text-muted); background: var(--surface-muted); }
+
+.terminal-exit.ok {
+  color: var(--success, #168460);
+  background: color-mix(in srgb, var(--success, #168460) 12%, transparent);
+}
+
+.terminal-exit.err {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.terminal-stdout,
+.terminal-stderr {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 11.5px;
+}
+
+.terminal-stdout {
+  color: var(--text-secondary);
+}
+
+.terminal-stderr {
+  color: var(--danger);
+}
+
+.terminal-running {
+  color: var(--accent-color);
+  font-size: 12px;
+}
+
+.terminal-drawer-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent);
+  background: var(--surface-bg);
+}
+
+.terminal-prompt {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: var(--fw-600);
+  color: var(--accent-color);
+}
+
+.terminal-drawer-input input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.terminal-drawer-input button {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--text-primary);
+  color: var(--surface-bg);
+  font-size: 11.5px;
+  font-weight: var(--fw-500);
+  cursor: pointer;
+}
+
+.terminal-drawer-input button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.terminal-stop-btn,
+.terminal-drawer-input .terminal-input-stop {
+  height: 23px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+  font-size: 11px;
+  font-weight: var(--fw-600);
+  cursor: pointer;
+}
+
+.terminal-stop-btn:hover,
+.terminal-drawer-input .terminal-input-stop:hover {
+  background: color-mix(in srgb, var(--danger) 20%, transparent);
+}
+
+.terminal-exit.live {
+  color: var(--accent-color);
+  background: var(--accent-soft);
+}
+
+.right-panel .terminal-drawer { height: 100%; min-height: 0; border: 0; }

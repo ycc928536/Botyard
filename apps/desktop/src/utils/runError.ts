@@ -41,6 +41,12 @@ export function describeRunError(raw: string): RunErrorDescription {
   if (/ECONNREFUSED|ENOTFOUND|fetch failed/i.test(raw)) {
     return { title: "无法连接模型服务", advice: "请检查网络连接，以及模型服务地址是否可达。" };
   }
+  if (/not a git repository/i.test(raw)) {
+    return {
+      title: "当前目录不是 Git 仓库",
+      advice: "该目录缺少 .git，不影响继续对话；如需追踪文件改动或使用隔离工作树，可先在终端执行 git init。"
+    };
+  }
   if (/配置的 JSON 无效/.test(raw)) {
     return { title: "配置中的 JSON 无效", advice: firstLine };
   }

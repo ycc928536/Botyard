@@ -471,3 +471,145 @@ it.each([
   expect(calls[0]!.systemPrompt).toContain(baseline);
   expect(calls[0]!.systemPrompt!.includes("bot_memory")).toBe(memoryTools);
 });
+
+it("sums every member's own usage into one aggregated result at the end of a group run", async () => {
+  const client = { async *submit() {
+    yield { type: "result" as const, subtype: "success", result: "好",
+      modelUsage: { "claude-opus": { inputTokens: 100, outputTokens: 50 } } };
+  } };
+  const events = await drain(runTeam({ ...base, team: { ...team, mode: "free" }, client, progress: vi.fn(),
+    request: { ...request, prompt: "@需求分析工程师 @部署工程师 开始" } }));
+  const final = events.at(-1) as { type: string; subtype: string; turnTokens?: number };
+  expect(final).toEqual({ type: "result", subtype: "success", turnTokens: 300, silent: true });
+});
+
+it("still reports whatever usage members already incurred when a later member fails", async () => {
+  let call = 0;
+  const client = { async *submit() {
+    call++;
+    if (call === 1) {
+      yield { type: "result" as const, subtype: "success", result: "好",
+        modelUsage: { "claude-opus": { inputTokens: 100, outputTokens: 50 } } };
+      return;
+    }
+    yield { type: "result" as const, subtype: "success",
+      modelUsage: { "claude-opus": { inputTokens: 20, outputTokens: 10 } } };
+    yield { type: "error" as const, message: "连接失败" };
+  } };
+  const events: unknown[] = [];
+  await expect((async () => {
+    for await (const event of runTeam({ ...base, team: { ...team, mode: "free" }, client, progress: vi.fn(),
+      request: { ...request, prompt: "@需求分析工程师 @部署工程师 开始" } })) events.push(event);
+  })()).rejects.toThrow();
+  const usageEvent = events.find(event => (event as { silent?: boolean }).silent) as { turnTokens?: number } | undefined;
+  expect(usageEvent?.turnTokens).toBe(180);
+});
+
+it("reports usage already incurred during planning when the group pauses for the user's confirmation", async () => {
+  let call = 0;
+  const client = { async *submit(turn: AgentSubmitRequest) {
+    call++;
+    if (turn.permissionMode === "plan") {
+      yield { type: "result" as const, subtype: "success",
+        result: JSON.stringify({ tasks: [{ botId: "requirements", task: "验收标准" }] }),
+        modelUsage: { "claude-opus": { inputTokens: 40, outputTokens: 20 } } };
+      return;
+    }
+    yield ok("不应该执行到这里 " + call);
+  } };
+  const defer = vi.fn();
+  const events = await drain(runTeam({ ...base, defer, team: { ...team, mode: "confirm" }, client, progress: vi.fn(), request }));
+  expect(defer).toHaveBeenCalled();
+  const usageEvent = events.find(event => (event as { silent?: boolean }).silent) as { turnTokens?: number } | undefined;
+  expect(usageEvent?.turnTokens).toBe(60);
+});
+
+it("reports the group's usage as unknown, not a partial sum, when one member's usage is unmeasurable", async () => {
+  let call = 0;
+  const client = { async *submit() {
+    call++;
+    if (call === 1) {
+      yield { type: "result" as const, subtype: "success", result: "好",
+        modelUsage: { "claude-opus": { inputTokens: 100, outputTokens: 50 } } };
+      return;
+    }
+    // Second member's own usage could not be measured (no modelUsage reported at all).
+    yield { type: "result" as const, subtype: "success", result: "完成" };
+  } };
+  const events = await drain(runTeam({ ...base, team: { ...team, mode: "free" }, client, progress: vi.fn(),
+    request: { ...request, prompt: "@需求分析工程师 @部署工程师 开始" } }));
+  const usageEvent = events.find(event => (event as { silent?: boolean }).silent);
+  expect(usageEvent).toBeUndefined();
+});
+
+it("reports the group's usage as unknown, not a partial sum, when a member starts work but its turn ends without a result", async () => {
+  let call = 0;
+  const client = { async *submit() {
+    call++;
+    if (call === 1) {
+      yield { type: "result" as const, subtype: "success", result: "好",
+        modelUsage: { "claude-opus": { inputTokens: 100, outputTokens: 50 } } };
+      return;
+    }
+    // Second member starts real work (streamed text), then its turn fails before any result.
+    yield { type: "text_delta" as const, text: "已开始" };
+    throw new Error("连接中断");
+  } };
+  const events: unknown[] = [];
+  await expect((async () => {
+    for await (const event of runTeam({ ...base, team: { ...team, mode: "free" }, client, progress: vi.fn(),
+      request: { ...request, prompt: "@需求分析工程师 @部署工程师 开始" } })) events.push(event);
+  })()).rejects.toThrow();
+  const usageEvent = events.find(event => (event as { silent?: boolean }).silent);
+  expect(usageEvent).toBeUndefined();
+});
+
+it("still reports the group's known usage when a member fails and retries before starting any work", async () => {
+  let call = 0;
+  const client = { async *submit() {
+    call++;
+    if (call === 1) throw new Error("ECONNRESET");
+    yield { type: "result" as const, subtype: "success", result: "好",
+      modelUsage: { "claude-opus": { inputTokens: 100, outputTokens: 50 } } };
+  } };
+  const events = await drain(runTeam({ ...base, team: { ...team, mode: "free", retry: true }, client, progress: vi.fn(),
+    request: { ...request, prompt: "@需求分析工程师 开始" } }));
+  const usageEvent = events.find(event => (event as { silent?: boolean }).silent) as { turnTokens?: number } | undefined;
+  expect(usageEvent?.turnTokens).toBe(150);
+});
+
+it("still counts a member's usage when its turn ends via an error result that itself carries usage", async () => {
+  let call = 0;
+  const client = { async *submit() {
+    call++;
+    if (call === 1) {
+      yield { type: "result" as const, subtype: "success", result: "好",
+        modelUsage: { "claude-opus": { inputTokens: 100, outputTokens: 50 } } };
+      return;
+    }
+    // Second member starts real work, then ends via a failing result that still carries its own
+    // usage (e.g. error_max_turns) — the result branch already decided this usage is known, and
+    // the retry catch above must not override that back to "unknown" just because `started` was
+    // true.
+    yield { type: "text_delta" as const, text: "已开始" };
+    yield { type: "result" as const, subtype: "error_max_turns", errors: ["达到上限"],
+      modelUsage: { "claude-opus": { inputTokens: 20, outputTokens: 10 } } };
+  } };
+  const events: unknown[] = [];
+  await expect((async () => {
+    for await (const event of runTeam({ ...base, team: { ...team, mode: "free" }, client, progress: vi.fn(),
+      request: { ...request, prompt: "@需求分析工程师 @部署工程师 开始" } })) events.push(event);
+  })()).rejects.toThrow();
+  const usageEvent = events.find(event => (event as { silent?: boolean }).silent) as { turnTokens?: number } | undefined;
+  expect(usageEvent?.turnTokens).toBe(180);
+});
+
+it("a silent usage result never adds a 运行完成 message to the group's own reply text", async () => {
+  const client = { async *submit() {
+    yield { type: "result" as const, subtype: "success", result: "好",
+      modelUsage: { "claude-opus": { inputTokens: 100, outputTokens: 50 } } };
+  } };
+  const events = await drain(runTeam({ ...base, team: { ...team, mode: "free" }, client, progress: vi.fn(),
+    request: { ...request, prompt: "@需求分析工程师 开始" } }));
+  expect(events.some(event => (event as { type: string; text?: string }).type === "text_delta" && (event as { text?: string }).text === "运行完成。")).toBe(false);
+});

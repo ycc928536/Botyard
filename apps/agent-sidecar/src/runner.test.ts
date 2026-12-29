@@ -5,12 +5,28 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { ClaudeAgentEvent, ClaudeTurnRequest } from "@app/protocol";
 
-import { createSdkQueryArgs, runClaudeTurn, type ClaudeQueryFunction } from "./runner.js";
+import { RunManager } from "./runManager.js";
+import { createSdkQueryArgs, type ClaudeQueryFunction } from "./runner.js";
 
 async function* messages(items: unknown[]) {
   for (const item of items) {
     yield item;
   }
+}
+
+/** One turn through the same path the desktop app uses. */
+async function runTurn(
+  request: ClaudeTurnRequest,
+  emit: (event: ClaudeAgentEvent) => void,
+  { query, attachmentsRoot }: { query: ClaudeQueryFunction; attachmentsRoot?: string },
+) {
+  const manager = new RunManager({
+    query,
+    attachmentsRoot,
+    emit: envelope => { if (envelope.type === "event") emit(envelope.event); },
+  });
+  await manager.handle({ type: "start", runId: "run", request, userMessageId: "11111111-1111-4111-8111-111111111111" });
+  await vi.waitFor(() => expect(manager.hasRun("run")).toBe(false));
 }
 
 const baseRequest: ClaudeTurnRequest = {
@@ -21,17 +37,17 @@ const baseRequest: ClaudeTurnRequest = {
   maxTurns: 4,
 };
 
-describe("runClaudeTurn", () => {
+describe("a turn", () => {
   it("calls query with includePartialMessages and forwards request options", async () => {
     const query = vi.fn<ClaudeQueryFunction>(() => messages([]));
     const events: ClaudeAgentEvent[] = [];
 
-    await runClaudeTurn(baseRequest, (event) => {
+    await runTurn(baseRequest, (event) => {
       events.push(event);
     }, { query });
 
     expect(query).toHaveBeenCalledWith({
-      prompt: "hello",
+      prompt: expect.anything(),
       options: expect.objectContaining({
         includePartialMessages: true,
         cwd: "/workspace",
@@ -44,7 +60,7 @@ describe("runClaudeTurn", () => {
   it("passes model, fallback model, and API environment overrides to the SDK", async () => {
     const query = vi.fn<ClaudeQueryFunction>(() => messages([]));
 
-    await runClaudeTurn({
+    await runTurn({
       ...baseRequest,
       apiKey: "test-api-key",
       baseUrl: "https://gateway.example.test",
@@ -54,7 +70,7 @@ describe("runClaudeTurn", () => {
     }, () => undefined, { query });
 
     expect(query).toHaveBeenCalledWith({
-      prompt: "hello",
+      prompt: expect.anything(),
       options: expect.objectContaining({
         model: "claude-custom-main",
         fallbackModel: "claude-custom-fallback",
@@ -71,7 +87,7 @@ describe("runClaudeTurn", () => {
   it("passes MCP server configs through to the SDK", async () => {
     const query = vi.fn<ClaudeQueryFunction>(() => messages([]));
 
-    await runClaudeTurn({
+    await runTurn({
       ...baseRequest,
       mcpServers: {
         Filesystem: {
@@ -84,16 +100,16 @@ describe("runClaudeTurn", () => {
     }, () => undefined, { query });
 
     expect(query).toHaveBeenCalledWith({
-      prompt: "hello",
+      prompt: expect.anything(),
       options: expect.objectContaining({
-        mcpServers: {
+        mcpServers: expect.objectContaining({
           Filesystem: {
             type: "stdio",
             command: "npx",
             args: ["-y", "@modelcontextprotocol/server-filesystem"],
             env: { ROOT: "/Users/dev/project" },
           },
-        },
+        }),
       }),
     });
   });
@@ -101,7 +117,7 @@ describe("runClaudeTurn", () => {
   it("passes advanced Claude Agent SDK options through to query", async () => {
     const query = vi.fn<ClaudeQueryFunction>(() => messages([]));
 
-    await runClaudeTurn({
+    await runTurn({
       ...baseRequest,
       additionalDirectories: ["/workspace/shared"],
       tools: { type: "preset", preset: "claude_code" },
@@ -149,7 +165,7 @@ describe("runClaudeTurn", () => {
     }, () => undefined, { query });
 
     expect(query).toHaveBeenCalledWith({
-      prompt: "hello",
+      prompt: expect.anything(),
       options: expect.objectContaining({
         additionalDirectories: ["/workspace/shared"],
         tools: { type: "preset", preset: "claude_code" },
@@ -235,18 +251,13 @@ describe("runClaudeTurn", () => {
           duration_ms: 12,
           total_cost_usd: 0.01,
           usage: { input_tokens: 1, output_tokens: 2 },
-        },
-        {
-          type: "result",
-          subtype: "error_during_execution",
-          session_id: "session-1",
-          errors: ["boom"],
+          modelUsage: { "claude-opus": { inputTokens: 3, outputTokens: 4 } },
         },
       ]),
     );
     const events: ClaudeAgentEvent[] = [];
 
-    await runClaudeTurn(baseRequest, (event) => {
+    await runTurn(baseRequest, (event) => {
       events.push(event);
     }, { query });
 
@@ -275,19 +286,19 @@ describe("runClaudeTurn", () => {
         durationMs: 12,
         totalCostUsd: 0.01,
         usage: { input_tokens: 1, output_tokens: 2 },
+        modelUsage: { "claude-opus": { inputTokens: 3, outputTokens: 4 } },
       },
-      {
-        type: "result",
-        sessionId: "session-1",
-        subtype: "error_during_execution",
-        errors: ["boom"],
-      },
-      {
-        type: "error",
-        sessionId: "session-1",
-        message: "boom",
-        code: "error_during_execution",
-      },
+    ]);
+  });
+
+  it("reports a failed execution as a result and an error", async () => {
+    const events: ClaudeAgentEvent[] = [];
+    await runTurn(baseRequest, (event) => { events.push(event); }, {
+      query: () => messages([{ type: "result", subtype: "error_during_execution", session_id: "session-1", errors: ["boom"] }]),
+    });
+    expect(events).toEqual([
+      { type: "result", sessionId: "session-1", subtype: "error_during_execution", errors: ["boom"] },
+      { type: "error", sessionId: "session-1", message: "boom", code: "error_during_execution" },
     ]);
   });
 
@@ -308,7 +319,7 @@ describe("runClaudeTurn", () => {
     );
     const events: ClaudeAgentEvent[] = [];
 
-    await runClaudeTurn(baseRequest, (event) => {
+    await runTurn(baseRequest, (event) => {
       events.push(event);
     }, { query });
 
@@ -344,7 +355,7 @@ describe("runClaudeTurn", () => {
     );
     const events: ClaudeAgentEvent[] = [];
 
-    await runClaudeTurn(baseRequest, (event) => {
+    await runTurn(baseRequest, (event) => {
       events.push(event);
     }, { query });
 
@@ -395,7 +406,7 @@ describe("runClaudeTurn", () => {
     );
     const events: ClaudeAgentEvent[] = [];
 
-    await runClaudeTurn(baseRequest, (event) => {
+    await runTurn(baseRequest, (event) => {
       events.push(event);
     }, { query });
 
@@ -407,16 +418,10 @@ describe("runClaudeTurn", () => {
   });
 
   it("auto-approves read-only codebench MCP tools in acceptEdits mode but still asks for verification runs", async () => {
-    let canUseTool: Parameters<ClaudeQueryFunction>[0]["options"]["canUseTool"] | undefined;
-    const query = vi.fn<ClaudeQueryFunction>((args) => {
-      canUseTool = args.options.canUseTool;
-      return messages([]);
-    });
     const events: ClaudeAgentEvent[] = [];
-    await runClaudeTurn({ ...baseRequest, permissionMode: "acceptEdits" }, (event) => { events.push(event); }, {
-      query,
-      approvalDecisions: { waitForDecision: () => new Promise(() => undefined) },
-    });
+    const { canUseTool } = createSdkQueryArgs({ ...baseRequest, permissionMode: "acceptEdits" }, "hello",
+      { approvalDecisions: { waitForDecision: () => new Promise(() => undefined) } },
+      (event) => { events.push(event); }).options;
     const context = { toolUseID: "t1", signal: new AbortController().signal } as never;
 
     const status = await canUseTool?.("mcp__codebench__codebench_git_status", {}, context);
@@ -430,25 +435,15 @@ describe("runClaudeTurn", () => {
   });
 
   it("waits for an allow approval decision before allowing a tool", async () => {
-    let capturedCanUseTool: Parameters<ClaudeQueryFunction>[0]["options"]["canUseTool"] | undefined;
-    const query = vi.fn<ClaudeQueryFunction>((args) => {
-      capturedCanUseTool = args.options.canUseTool;
-      return messages([]);
-    });
     const events: ClaudeAgentEvent[] = [];
     let resolveDecision: (decision: { type: "approval_decision"; approvalId: string; behavior: "allow" }) => void = () => undefined;
     const approvalDecisionPromise = new Promise<{ type: "approval_decision"; approvalId: string; behavior: "allow" }>((resolve) => {
       resolveDecision = resolve;
     });
 
-    await runClaudeTurn(baseRequest, (event) => {
-      events.push(event);
-    }, {
-      query,
-      approvalDecisions: {
-        waitForDecision: () => approvalDecisionPromise,
-      },
-    });
+    const { canUseTool: capturedCanUseTool } = createSdkQueryArgs(baseRequest, "hello",
+      { approvalDecisions: { waitForDecision: () => approvalDecisionPromise } },
+      (event) => { events.push(event); }).options;
     const decisionPromise = capturedCanUseTool?.("Bash", { command: "pwd" }, {
       blockedPath: "/workspace/secret",
       decisionReason: "path_outside_workspace",
@@ -491,21 +486,11 @@ describe("runClaudeTurn", () => {
   });
 
   it("waits for a deny approval decision before denying a tool", async () => {
-    let capturedCanUseTool: Parameters<ClaudeQueryFunction>[0]["options"]["canUseTool"] | undefined;
-    const query = vi.fn<ClaudeQueryFunction>((args) => {
-      capturedCanUseTool = args.options.canUseTool;
-      return messages([]);
-    });
     const events: ClaudeAgentEvent[] = [];
 
-    await runClaudeTurn(baseRequest, (event) => {
-      events.push(event);
-    }, {
-      query,
-      approvalDecisions: {
-        waitForDecision: (approvalId) => Promise.resolve({ type: "approval_decision", approvalId, behavior: "deny" }),
-      },
-    });
+    const { canUseTool: capturedCanUseTool } = createSdkQueryArgs(baseRequest, "hello",
+      { approvalDecisions: { waitForDecision: (approvalId) => Promise.resolve({ type: "approval_decision", approvalId, behavior: "deny" }) } },
+      (event) => { events.push(event); }).options;
     const decision = await capturedCanUseTool?.("Bash", { command: "rm -rf build" });
 
     expect(events[0]).toMatchObject({
@@ -539,7 +524,7 @@ it("isolates custom endpoints while preserving explicit empty sources and SDK de
 it("explains missing GLM credentials before invoking Claude", async () => {
   const query = vi.fn<ClaudeQueryFunction>(() => messages([]));
   const emit = vi.fn();
-  await runClaudeTurn({ ...baseRequest, baseUrl: "https://open.bigmodel.cn/api/anthropic", model: "glm-5.3" }, emit, { query });
+  await runTurn({ ...baseRequest, baseUrl: "https://open.bigmodel.cn/api/anthropic", model: "glm-5.3" }, emit, { query });
   expect(query).not.toHaveBeenCalled();
   expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "error", message: expect.stringContaining("填写密钥") }));
 });
@@ -550,7 +535,7 @@ it("uses the GLM profile token for BigModel and explains authentication failures
   expect(env?.ANTHROPIC_AUTH_TOKEN).toBe("test-glm");
   expect(env?.ANTHROPIC_API_KEY).toBeUndefined();
   const emit = vi.fn();
-  await runClaudeTurn(request, emit, { query: () => messages([{type:"assistant",error:"authentication_failed"}]) });
+  await runTurn(request, emit, { query: () => messages([{type:"assistant",error:"authentication_failed"}]) });
   expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type:"error", message:expect.stringContaining("智谱认证失败") }));
 });
 
@@ -594,7 +579,7 @@ describe("sub-agent text", () => {
   ];
   async function texts(forwardSubagentText?: boolean) {
     const events: ClaudeAgentEvent[] = [];
-    await runClaudeTurn({ ...baseRequest, forwardSubagentText }, (event) => { events.push(event); }, { query: () => messages(stream) });
+    await runTurn({ ...baseRequest, forwardSubagentText }, (event) => { events.push(event); }, { query: () => messages(stream) });
     return events.flatMap(event => event.type === "text_delta" ? [[event.text, event.parentToolUseId]] : []);
   }
 
@@ -675,7 +660,7 @@ describe("pasted images", () => {
   it("reports an unusable image and never starts the model", async () => {
     const query = vi.fn<ClaudeQueryFunction>(() => messages([]));
     const events: ClaudeAgentEvent[] = [];
-    await runClaudeTurn(request, event => { events.push(event); }, { query, attachmentsRoot: "/nowhere" });
+    await runTurn(request, event => { events.push(event); }, { query, attachmentsRoot: "/nowhere" });
     expect(events).toEqual([expect.objectContaining({ type: "error", message: expect.stringContaining("图片 paste-1.png") })]);
     expect(query).not.toHaveBeenCalled();
   });
@@ -685,10 +670,34 @@ describe("pasted images", () => {
     writeFileSync(join(root, "paste-1.png"), Buffer.from("\x89PNG\r\n\x1a\n-", "latin1"));
     const seen: unknown[] = [];
     const query: ClaudeQueryFunction = args => (async function* () {
-      for await (const message of args.prompt as AsyncIterable<{ message: { content: unknown } }>) seen.push(message.message.content);
+      for await (const message of args.prompt as AsyncIterable<{ message: { content: unknown } }>) {
+        seen.push(message.message.content);
+        yield { type: "result", subtype: "success", result: "" };
+      }
     })();
-    await runClaudeTurn({ ...request, images: [{ path: join(root, "paste-1.png") }] }, () => undefined, { query, attachmentsRoot: root });
+    await runTurn({ ...request, images: [{ path: join(root, "paste-1.png") }] }, () => undefined, { query, attachmentsRoot: root });
     rmSync(root, { recursive: true, force: true });
     expect(seen).toEqual([[expect.objectContaining({ type: "image" }), { type: "text", text: "看图" }]]);
   });
+});
+
+it("applies raw SDK defaults without changing application-owned fields", () => {
+  const sandbox = { enabled: true };
+  const thinking = { type: "adaptive" };
+  const request: ClaudeTurnRequest = { ...baseRequest, model: "chosen", permissionMode: "default",
+    sdkOptions: { sandbox, thinking, debug:true, permissionMode:"bypassPermissions", cwd:"/other",
+      model:"other", tools:["Bash"], allowedTools:["Bash"], resume:"other", env:{SECRET:"bad"},
+      allowDangerouslySkipPermissions:true, extraArgs:{}, settings:{}, executable:"other", mcpServers:{} } };
+  const { options } = createSdkQueryArgs(request, "hello");
+  expect(options).toMatchObject({ sandbox, thinking, debug:true, model:"chosen", cwd:"/workspace",
+    permissionMode:"default", allowedTools:["Read"] });
+  for (const key of ["tools","resume","allowDangerouslySkipPermissions","extraArgs","settings","executable","mcpServers"]) {
+    expect(options[key]).toBeUndefined();
+  }
+  expect(options.env?.SECRET).not.toBe("bad");
+  expect(createSdkQueryArgs({...request, debug:false, thinking:{type:"disabled"}, sandbox:{enabled:false}}, "hello").options)
+    .toMatchObject({ debug:false, thinking:{type:"disabled"}, sandbox:{enabled:false} });
+  expect(createSdkQueryArgs({...request, permissionMode:"plan", tools:["Read"]}, "hello").options)
+    .toMatchObject({permissionMode:"plan", tools:["Read"]});
+  expect(createSdkQueryArgs({...request, permissionMode:"plan"}, "hello").options.sandbox).toBeUndefined();
 });

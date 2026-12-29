@@ -509,3 +509,102 @@
   flex-direction: column;
   gap: 12px;
 }
+
+/* External tool / chime preference row */
+.settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent);
+}
+
+.settings-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.settings-checkbox input[type="checkbox"] {
+  margin-top: 3px;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent-color);
+  cursor: pointer;
+}
+
+.settings-checkbox span {
+  display: grid;
+  gap: 2px;
+}
+
+.settings-checkbox strong {
+  font-size: 13px;
+  font-weight: var(--fw-500);
+  color: var(--text-primary);
+}
+
+.settings-checkbox small {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.settings-template-list {
+  display: grid;
+  gap: 6px;
+}
+
+.settings-template-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--surface-muted);
+}
+
+.settings-template-info {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-template-info strong {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  font-weight: var(--fw-600);
+  color: var(--accent-color);
+}
+
+.settings-template-info span {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-template-add {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent);
+}
+
+.settings-template-add input,
+.settings-template-add textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--surface-bg);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+}

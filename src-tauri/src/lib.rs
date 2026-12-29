@@ -27,6 +27,7 @@ async fn save_chat_export(app: tauri::AppHandle, request: tauri::ipc::Request<'_
     Ok(true)
 }
 
+mod mcp_probe;
 mod notifications;
 mod bots;
 mod checkpoint;
@@ -35,10 +36,8 @@ mod team_checks;
 mod settings_store;
 
 use settings_store::{
-    append_audit_record_to_path, clear_audit_records_from_path, load_audit_records_from_path,
     load_run_settings_with_secrets, load_workspace_state_from_path,
-    save_run_settings_with_secrets, save_workspace_state_to_path, AuditRecord, KeychainStore,
-    RunSettings,
+    save_run_settings_with_secrets, save_workspace_state_to_path, KeychainStore, RunSettings,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -128,7 +127,7 @@ fn parse_model_ids(body: &str) -> Option<Vec<String>> {
 }
 
 /// Lists the models an endpoint offers. Uses the system curl (system trust store, key passed on stdin, not argv).
-#[tauri::command]
+#[tauri::command(async)]
 fn list_models(base_url: String, api_key: String) -> Result<Vec<String>, String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -167,7 +166,7 @@ fn list_models(base_url: String, api_key: String) -> Result<Vec<String>, String>
 }
 
 /// Pasted images are stored under `~/.agentmatrix/attachments/` and handed to the agent as file references.
-#[tauri::command]
+#[tauri::command(async)]
 fn save_attachment(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) -> Result<String, String> {
     let ext = request
         .headers()
@@ -259,52 +258,39 @@ fn resolve_settings_db(root: &Path, legacy_dir: &Path) -> Result<std::path::Path
     Ok(target)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn load_run_settings(app: tauri::AppHandle) -> Result<Option<RunSettings>, String> {
     load_run_settings_with_secrets(settings_db_path(&app)?, &KeychainStore)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_run_settings(app: tauri::AppHandle, settings: RunSettings) -> Result<(), String> {
     save_run_settings_with_secrets(settings_db_path(&app)?, settings, &KeychainStore)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn load_workspace_state(app: tauri::AppHandle) -> Result<Option<serde_json::Value>, String> {
     load_workspace_state_from_path(settings_db_path(&app)?).map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-fn save_workspace_state(app: tauri::AppHandle, state: serde_json::Value) -> Result<(), String> {
-    save_workspace_state_to_path(settings_db_path(&app)?, state).map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-fn append_audit_record(app: tauri::AppHandle, record: AuditRecord) -> Result<(), String> {
-    append_audit_record_to_path(settings_db_path(&app)?, record).map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-fn load_audit_records(
+#[tauri::command(async)]
+fn save_workspace_state(
     app: tauri::AppHandle,
-    thread_id: Option<String>,
-    run_id: Option<String>,
-    limit: Option<u32>,
-) -> Result<Vec<AuditRecord>, String> {
-    load_audit_records_from_path(
-        settings_db_path(&app)?,
-        thread_id.as_deref(),
-        run_id.as_deref(),
-        limit,
-    ).map_err(|error| error.to_string())
+    state: serde_json::Value,
+    changed: serde_json::Map<String, serde_json::Value>,
+    thread_ids: Vec<String>,
+) -> Result<(), String> {
+    save_workspace_state_to_path(settings_db_path(&app)?, state, changed, &thread_ids).map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-fn clear_audit_records(app: tauri::AppHandle, before: Option<i64>) -> Result<usize, String> {
-    clear_audit_records_from_path(settings_db_path(&app)?, before).map_err(|error| error.to_string())
+#[tauri::command(async)]
+fn current_git_branch(cwd: String) -> Result<String, String> {
+    let directory = canonical_git_working_directory(&cwd)?;
+    run_git(&directory, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map(|name| name.trim().to_owned())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn load_git_diff_summary(cwd: String) -> Result<Vec<ChangedFile>, String> {
     let repository = git_repository_root(&cwd)?;
     // NUL-separated output keeps paths as they are on disk; a rename is listed as its two paths.
@@ -325,7 +311,7 @@ fn load_git_diff_summary(cwd: String) -> Result<Vec<ChangedFile>, String> {
 
 /// A fingerprint per changed path, so two readings show what a turn touched.
 /// Only plumbing and metadata: nothing is written to the repository and no file is read.
-#[tauri::command]
+#[tauri::command(async)]
 fn load_git_change_marks(cwd: String) -> Result<BTreeMap<String, String>, String> {
     let repository = git_repository_root(&cwd)?;
     let run = |args: &[&str]| run_git(&repository, args);
@@ -364,7 +350,7 @@ fn load_git_change_marks(cwd: String) -> Result<BTreeMap<String, String>, String
         .collect())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn load_git_file_patch(
     cwd: String,
     path: String,
@@ -374,7 +360,7 @@ fn load_git_file_patch(
     build_git_file_patch(&repository, &path, status).map(|sections| GitFilePatch { sections })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_task_worktree(
     app: tauri::AppHandle,
     cwd: String,
@@ -409,7 +395,592 @@ fn create_task_worktree(
     })
 }
 
-#[tauri::command]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceCommandOutput {
+    stdout: String,
+    stderr: String,
+    exit_code: i32,
+    duration_ms: u64,
+    cwd: String,
+}
+
+fn primary_git_worktree(worktree_dir: &Path) -> Result<PathBuf, String> {
+    let listing = run_git(worktree_dir, &["worktree", "list", "--porcelain"])?;
+    for line in listing.lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            let candidate = PathBuf::from(path.trim());
+            if candidate.is_dir() {
+                return candidate.canonicalize().map_err(|e| e.to_string());
+            }
+        }
+    }
+    Err("无法定位主仓库目录".to_string())
+}
+
+// `GIT_LITERAL_PATHSPECS=1` turns off glob/magic pathspec matching, so a name like
+// `app/[id].tsx` matches only itself instead of also matching `app/i.tsx`. `-c
+// core.literalPathspecs=true` does not reliably take effect for this (pathspec parsing
+// reads it too early), so the env var is used instead.
+fn run_git_args_literal(cwd: &Path, args: &[String]) -> Result<String, String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args(args)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if message.is_empty() {
+            format!("git {} exited with status {}", args.join(" "), output.status)
+        } else {
+            message
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[tauri::command(async)]
+fn commit_git_changes(cwd: String, message: String, files: Vec<String>) -> Result<String, String> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return Err("请填写提交说明".to_string());
+    }
+    if files.is_empty() {
+        return Err("请至少选择一个要提交的文件".to_string());
+    }
+    for file in &files {
+        validate_git_relative_path(file)?;
+    }
+    let repository = git_repository_root(&cwd)?;
+
+    for file in &files {
+        // `git add` with a literal pathspec errors ("did not match any files") both when the
+        // path has no changes at all, and when it is already staged exactly as it should be
+        // (e.g. already `git rm`/`git mv`-ed) with nothing left in the worktree to pick up.
+        // Skip `add` in both cases rather than let that error abort the whole commit.
+        let status = run_git_args_literal(
+            &repository,
+            &["status".to_string(), "--porcelain=v1".to_string(), "--".to_string(), file.clone()],
+        )?;
+        let nothing_to_add = status
+            .lines()
+            .next()
+            .is_none_or(|line| line.as_bytes().get(1) == Some(&b' '));
+        if nothing_to_add {
+            continue;
+        }
+        run_git_args_literal(&repository, &["add".to_string(), "--".to_string(), file.clone()])?;
+    }
+
+    let mut commit_args: Vec<String> = vec!["commit".to_string(), "-m".to_string(), trimmed.to_string(), "--".to_string()];
+    commit_args.extend(files.iter().cloned());
+    run_git_args_literal(&repository, &commit_args)?;
+
+    let hash = run_git(&repository, &["rev-parse", "--short", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    Ok(if hash.is_empty() {
+        format!("已提交：{trimmed}")
+    } else {
+        format!("已提交 {hash} · {trimmed}（{} 个文件）", files.len())
+    })
+}
+
+/// Git state that blocks a merge because something else (or an earlier failed attempt) is mid-flight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GitInProgressState {
+    Merge,
+    CherryPick,
+    Revert,
+    Rebase,
+}
+
+impl GitInProgressState {
+    fn label(self) -> &'static str {
+        match self {
+            GitInProgressState::Merge => "未完成的合并",
+            GitInProgressState::CherryPick => "未完成的 cherry-pick",
+            GitInProgressState::Revert => "未完成的 revert",
+            GitInProgressState::Rebase => "未完成的 rebase",
+        }
+    }
+}
+
+/// Resolves a git bookkeeping path (e.g. "MERGE_HEAD") via git itself, so this works whether
+/// `.git` is a directory or (as in a worktree) a file pointing elsewhere.
+fn git_bookkeeping_path(repo: &Path, name: &str) -> Result<PathBuf, String> {
+    let relative = run_git(repo, &["rev-parse", "--git-path", name])?;
+    Ok(repo.join(relative.trim()))
+}
+
+fn git_in_progress_state(repo: &Path) -> Result<Option<GitInProgressState>, String> {
+    if git_bookkeeping_path(repo, "MERGE_HEAD")?.exists() {
+        return Ok(Some(GitInProgressState::Merge));
+    }
+    if git_bookkeeping_path(repo, "CHERRY_PICK_HEAD")?.exists() {
+        return Ok(Some(GitInProgressState::CherryPick));
+    }
+    if git_bookkeeping_path(repo, "REVERT_HEAD")?.exists() {
+        return Ok(Some(GitInProgressState::Revert));
+    }
+    if git_bookkeeping_path(repo, "rebase-merge")?.exists()
+        || git_bookkeeping_path(repo, "rebase-apply")?.exists()
+    {
+        return Ok(Some(GitInProgressState::Rebase));
+    }
+    Ok(None)
+}
+
+fn git_has_unmerged_paths(repo: &Path) -> Result<bool, String> {
+    let listing = run_git(repo, &["ls-files", "--unmerged"])?;
+    Ok(!listing.trim().is_empty())
+}
+
+/// The part of merging an isolated task's branch into the main repository that needs no
+/// `AppHandle`, so it can be exercised directly in tests.
+fn merge_task_branch_into(main_repo: &Path, task_branch: &str, main_branch: &str) -> Result<String, String> {
+    if let Some(state) = git_in_progress_state(main_repo)? {
+        return Err(format!(
+            "主仓库存在{}，请先在主仓库处理完成后再合并任务分支。",
+            state.label()
+        ));
+    }
+    if git_has_unmerged_paths(main_repo)? {
+        return Err("主仓库存在未解决的冲突文件，请先在主仓库处理完成后再合并任务分支。".to_string());
+    }
+
+    let merge_res = run_git_args(
+        main_repo,
+        &[
+            "merge".to_string(),
+            "--no-ff".to_string(),
+            "-m".to_string(),
+            format!("Merge {task_branch}"),
+            task_branch.to_string(),
+        ],
+    );
+    match merge_res {
+        Ok(_) => Ok(format!("已将 {task_branch} 合并到 {main_branch}。")),
+        Err(err) => {
+            // Only abort a merge our own command just started; a failure that leaves no
+            // MERGE_HEAD (e.g. local changes would be overwritten) created no state to abort.
+            if git_in_progress_state(main_repo)?.is_some() {
+                let _ = run_git(main_repo, &["merge", "--abort"]);
+                Err(format!("合并到 {main_branch} 时出现冲突（已自动中止，未破坏主分支）：{err}"))
+            } else {
+                Err(format!("合并到 {main_branch} 失败：{err}"))
+            }
+        }
+    }
+}
+
+#[tauri::command(async)]
+fn merge_task_worktree(
+    app: tauri::AppHandle,
+    cwd: String,
+    cleanup: bool,
+) -> Result<String, String> {
+    ensure_isolated_task_worktree(&task_worktrees_root(&app)?, &cwd)?;
+    let worktree = git_repository_root(&cwd)?;
+    let status = run_git(&worktree, &["status", "--porcelain"])?;
+    if !status.trim().is_empty() {
+        return Err("隔离工作区还有未提交改动，请先点击「提交更改」再合并。".to_string());
+    }
+    let task_branch = run_git(&worktree, &["symbolic-ref", "--quiet", "--short", "HEAD"])?
+        .trim()
+        .to_string();
+    let main_repo = primary_git_worktree(&worktree)?;
+    if main_repo == worktree {
+        return Err("当前目录已经是主仓库，无需合并隔离工作树。".to_string());
+    }
+    let main_branch = run_git(&main_repo, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "主分支".to_string());
+
+    let merge_message = merge_task_branch_into(&main_repo, &task_branch, &main_branch)?;
+
+    if cleanup {
+        let _ = run_git_args(
+            &main_repo,
+            &[
+                "worktree".to_string(),
+                "remove".to_string(),
+                worktree.to_string_lossy().into_owned(),
+            ],
+        );
+        let _ = run_git_args(&main_repo, &["branch".to_string(), "-d".to_string(), task_branch.clone()]);
+        return Ok(format!("已将 {task_branch} 合并到 {main_branch} 并清理隔离工作区。"));
+    }
+
+    Ok(merge_message)
+}
+
+#[tauri::command(async)]
+fn remove_task_worktree(app: tauri::AppHandle, cwd: String) -> Result<(), String> {
+    ensure_isolated_task_worktree(&task_worktrees_root(&app)?, &cwd)?;
+    let worktree = git_repository_root(&cwd)?;
+    let task_branch = run_git(&worktree, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_string());
+    let main_repo = primary_git_worktree(&worktree)?;
+    if main_repo == worktree {
+        return Err("不能删除主仓库目录".to_string());
+    }
+    run_git_args(
+        &main_repo,
+        &[
+            "worktree".to_string(),
+            "remove".to_string(),
+            "--force".to_string(),
+            worktree.to_string_lossy().into_owned(),
+        ],
+    )?;
+    if let Some(branch) = task_branch {
+        let _ = run_git_args(&main_repo, &["branch".to_string(), "-d".to_string(), branch]);
+    }
+    Ok(())
+}
+
+fn cap_command_output(bytes: &[u8]) -> String {
+    const MAX_BYTES: usize = 256 * 1024;
+    if bytes.len() <= MAX_BYTES {
+        String::from_utf8_lossy(bytes).into_owned()
+    } else {
+        let head = String::from_utf8_lossy(&bytes[..MAX_BYTES]).into_owned();
+        format!("{head}\n…（输出过长，已截断至 256 KB）")
+    }
+}
+
+#[tauri::command(async)]
+fn run_workspace_command(cwd: String, command: String) -> Result<WorkspaceCommandOutput, String> {
+    use std::process::{Command, Stdio};
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return Err("请输入要执行的命令".to_string());
+    }
+    let dir = validate_existing_directory(&cwd)?;
+    let started = std::time::Instant::now();
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", trimmed]);
+        c
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = {
+        let shell = if Path::new("/bin/zsh").is_file() { "/bin/zsh" } else { "/bin/sh" };
+        let mut c = Command::new(shell);
+        c.args(["-lc", trimmed]);
+        c
+    };
+
+    if let Ok(search_path) = agent_cli::tool_search_path() {
+        if !search_path.is_empty() {
+            cmd.env("PATH", &search_path);
+        }
+    }
+    let output = cmd
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("执行命令失败：{error}"))?;
+
+    Ok(WorkspaceCommandOutput {
+        stdout: cap_command_output(&output.stdout),
+        stderr: cap_command_output(&output.stderr),
+        exit_code: output.status.code().unwrap_or(-1),
+        duration_ms: started.elapsed().as_millis() as u64,
+        cwd: dir.to_string_lossy().into_owned(),
+    })
+}
+
+#[derive(Default)]
+struct TerminalRuns(std::sync::Mutex<std::collections::HashMap<String, u32>>);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalOutputEvent {
+    run_id: String,
+    stream: &'static str,
+    chunk: String,
+    truncated: bool,
+}
+
+/// Reads a child process pipe line-by-line and calls `emit(chunk, truncated)` for each line, using
+/// `read_until` + lossy UTF-8 decoding (not `read_line`) so a non-UTF-8 byte or a multi-byte
+/// character split across read chunks never aborts the loop. Once accumulated bytes cross `cap`,
+/// further lines are still read (so the pipe keeps draining and the child never blocks on a full
+/// pipe buffer) but are no longer emitted; `emit` is called exactly once more at that point with
+/// `truncated = true` so the caller can show a one-time notice.
+fn drain_terminal_pipe<R: std::io::Read>(pipe: R, cap: usize, mut emit: impl FnMut(String, bool)) {
+    use std::io::BufRead;
+    let mut reader = std::io::BufReader::new(pipe);
+    let mut buf: Vec<u8> = Vec::new();
+    let mut total = 0usize;
+    let mut notified = false;
+    loop {
+        buf.clear();
+        let n = match reader.read_until(b'\n', &mut buf) {
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        if n == 0 {
+            break;
+        }
+        total += n;
+        if total <= cap {
+            emit(String::from_utf8_lossy(&buf).into_owned(), false);
+        } else if !notified {
+            notified = true;
+            emit(String::new(), true);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalExitEvent {
+    run_id: String,
+    exit_code: i32,
+    duration_ms: u64,
+}
+
+#[tauri::command(async)]
+fn start_workspace_command(
+    app: tauri::AppHandle,
+    runs: tauri::State<'_, TerminalRuns>,
+    run_id: String,
+    cwd: String,
+    command: String,
+) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    use tauri::Emitter;
+
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return Err("请输入要执行的命令".to_string());
+    }
+    let dir = validate_existing_directory(&cwd)?;
+    let started = std::time::Instant::now();
+
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", trimmed]);
+        c
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = {
+        use std::os::unix::process::CommandExt;
+        let shell = if Path::new("/bin/zsh").is_file() { "/bin/zsh" } else { "/bin/sh" };
+        let mut c = Command::new(shell);
+        c.args(["-lc", trimmed]);
+        // Put the child in its own process group so cancel kills spawned sub-processes too.
+        c.process_group(0);
+        c
+    };
+
+    if let Ok(search_path) = agent_cli::tool_search_path() {
+        if !search_path.is_empty() {
+            cmd.env("PATH", &search_path);
+        }
+    }
+
+    let mut child = cmd
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("启动命令失败：{error}"))?;
+
+    let pid = child.id();
+    if let Ok(mut map) = runs.0.lock() {
+        map.insert(run_id.clone(), pid);
+    }
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let app_out = app.clone();
+    let id_out = run_id.clone();
+    let out_thread = std::thread::spawn(move || {
+        if let Some(pipe) = stdout {
+            drain_terminal_pipe(pipe, 256 * 1024, |chunk, truncated| {
+                let _ = app_out.emit("terminal_output", TerminalOutputEvent {
+                    run_id: id_out.clone(),
+                    stream: "stdout",
+                    chunk,
+                    truncated,
+                });
+            });
+        }
+    });
+
+    let app_err = app.clone();
+    let id_err = run_id.clone();
+    let err_thread = std::thread::spawn(move || {
+        if let Some(pipe) = stderr {
+            drain_terminal_pipe(pipe, 256 * 1024, |chunk, truncated| {
+                let _ = app_err.emit("terminal_output", TerminalOutputEvent {
+                    run_id: id_err.clone(),
+                    stream: "stderr",
+                    chunk,
+                    truncated,
+                });
+            });
+        }
+    });
+
+    let app_wait = app.clone();
+    let id_wait = run_id;
+    std::thread::spawn(move || {
+        let status = child.wait().ok();
+        let _ = out_thread.join();
+        let _ = err_thread.join();
+        if let Some(state) = app_wait.try_state::<TerminalRuns>() {
+            if let Ok(mut map) = state.0.lock() {
+                map.remove(&id_wait);
+            }
+        }
+        let _ = app_wait.emit("terminal_exit", TerminalExitEvent {
+            run_id: id_wait,
+            exit_code: status.and_then(|s| s.code()).unwrap_or(-1),
+            duration_ms: started.elapsed().as_millis() as u64,
+        });
+    });
+
+    Ok(())
+}
+
+/// Sends TERM to a terminal-run child process and its process group (it was spawned with
+/// `process_group(0)` on Unix).
+fn send_terminal_term(pid: u32) {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-TERM", &format!("-{pid}")])
+            .status();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T"])
+            .status();
+    }
+}
+
+/// Force-kills a terminal-run child process and its process group.
+fn send_terminal_kill(pid: u32) {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-KILL", &format!("-{pid}")])
+            .status();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .status();
+    }
+}
+
+/// Whether a process with this pid is still alive. Used only to decide whether TERM needs to be
+/// escalated to KILL — never to make correctness decisions beyond that.
+fn terminal_process_alive(pid: u32) -> bool {
+    #[cfg(not(target_os = "windows"))]
+    {
+        // `pid` is the process GROUP leader (it was spawned with `process_group(0)`), but the
+        // leader itself (e.g. the wrapping shell) can exit while a child it started is still
+        // running in that same group and ignoring TERM — checking only the leader's own pid would
+        // then wrongly report the group as gone. A negative pid targets the whole group: this
+        // succeeds as long as any process in it still exists.
+        std::process::Command::new("/bin/kill")
+            .args(["-0", &format!("-{pid}")])
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()))
+            .unwrap_or(false)
+    }
+}
+
+/// Terminates a terminal-run child process (and its process group): sends TERM, waits briefly
+/// for it to exit on its own, then escalates to KILL if it is still alive — some commands trap
+/// or ignore TERM, so a single signal cannot be relied on to actually stop them. Used both to
+/// cancel a single run and (via `kill_all_terminal_runs`) to make sure no app-started terminal
+/// command keeps running after the app itself exits.
+fn kill_terminal_process(pid: u32) {
+    send_terminal_term(pid);
+    for _ in 0..5 {
+        if !terminal_process_alive(pid) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if terminal_process_alive(pid) {
+        send_terminal_kill(pid);
+    }
+}
+
+/// Sends TERM and, if needed, escalates to KILL for a single tracked run, without removing its
+/// `TerminalRuns` entry — that only happens once `start_workspace_command`'s wait thread observes
+/// the process actually exit, so app-exit cleanup can still reach a process Stop could not yet
+/// terminate (e.g. while TERM is still pending or being escalated to KILL on a background thread).
+fn cancel_terminal_run(runs: &TerminalRuns, run_id: &str) {
+    let pid = runs.0.lock().ok().and_then(|map| map.get(run_id).copied());
+    if let Some(pid) = pid {
+        std::thread::spawn(move || kill_terminal_process(pid));
+    }
+}
+
+#[tauri::command(async)]
+fn cancel_workspace_command(runs: tauri::State<'_, TerminalRuns>, run_id: String) -> Result<(), String> {
+    cancel_terminal_run(&runs, &run_id);
+    Ok(())
+}
+
+/// Terminates every still-running built-in terminal command (and its process group) this app
+/// started, so none of them outlive the app itself. Only PIDs recorded in `TerminalRuns` —
+/// processes this app spawned via `start_workspace_command` — are ever targeted. Sends TERM to
+/// all of them up front and waits for up to ~1 second in total (not per process, however many are
+/// tracked) before escalating to KILL for whichever are still alive, so a command that traps or
+/// ignores TERM never makes app exit hang.
+fn kill_all_terminal_runs(runs: &TerminalRuns) {
+    let pids: Vec<u32> = match runs.0.lock() {
+        Ok(mut map) => map.drain().map(|(_, pid)| pid).collect(),
+        Err(_) => return,
+    };
+    if pids.is_empty() {
+        return;
+    }
+    for &pid in &pids {
+        send_terminal_term(pid);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1000);
+    let mut remaining: Vec<u32> = pids;
+    while std::time::Instant::now() < deadline && !remaining.is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        remaining.retain(|&pid| terminal_process_alive(pid));
+    }
+    for &pid in &remaining {
+        if terminal_process_alive(pid) {
+            send_terminal_kill(pid);
+        }
+    }
+}
+
+#[tauri::command(async)]
 fn restore_git_changes(
     app: tauri::AppHandle,
     cwd: String,
@@ -448,7 +1019,7 @@ struct DirEntry {
     size: u64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_directory(cwd: String, path: String) -> Result<Vec<DirEntry>, String> {
     let full_path = resolve_existing_workspace_path(&cwd, &path)?;
     let mut entries = Vec::new();
@@ -484,7 +1055,7 @@ fn list_directory(cwd: String, path: String) -> Result<Vec<DirEntry>, String> {
     Ok(entries)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn read_file(cwd: String, path: String) -> Result<String, String> {
     let full_path = resolve_existing_workspace_path(&cwd, &path)?;
     std::fs::read_to_string(&full_path)
@@ -531,14 +1102,369 @@ fn read_referenced_file(cwd: String, path: String) -> Result<ReferencedFile, Str
 }
 
 #[tauri::command(async)]
+fn search_workspace_files(cwd: String, query: String, limit: Option<usize>) -> Result<Vec<String>, String> {
+    let root = validate_existing_directory(&cwd)?;
+    let max_results = limit.unwrap_or(18).clamp(1, 50);
+    Ok(find_workspace_files(&root, &query, max_results))
+}
+
+fn find_workspace_files(root: &Path, raw_query: &str, max_results: usize) -> Vec<String> {
+    use std::collections::VecDeque;
+
+    let tokens: Vec<String> = raw_query
+        .trim()
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let needle = tokens.join(" ");
+
+    let mut queue = VecDeque::new();
+    queue.push_back(root.to_path_buf());
+    let mut visited = 0usize;
+    const MAX_ENTRIES: usize = 25_000;
+    let mut matches: Vec<(u8, usize, usize, String)> = Vec::new();
+
+    while let Some(dir) = queue.pop_front() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > MAX_ENTRIES {
+                break;
+            }
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else { continue };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if ft.is_dir() {
+                if name.starts_with('.') || EDITOR_SEARCH_IGNORED_DIRS.iter().any(|ignored| *ignored == name) {
+                    continue;
+                }
+                queue.push_back(path);
+                continue;
+            }
+            if !ft.is_file() || name == ".DS_Store" {
+                continue;
+            }
+            let Ok(rel) = path.strip_prefix(root) else { continue };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let rel_lower = rel_str.to_lowercase();
+            let name_lower = name.to_lowercase();
+
+            if !tokens.is_empty() && !tokens.iter().all(|tok| rel_lower.contains(tok)) {
+                continue;
+            }
+            let rank = if needle.is_empty() {
+                1u8
+            } else if name_lower.starts_with(&needle) {
+                0u8
+            } else if name_lower.contains(&needle) {
+                1u8
+            } else {
+                2u8
+            };
+            let depth = rel_str.matches('/').count();
+            matches.push((rank, depth, rel_str.len(), rel_str));
+        }
+        if visited > MAX_ENTRIES {
+            break;
+        }
+    }
+
+    matches.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
+    matches.into_iter().take(max_results).map(|(_, _, _, p)| p).collect()
+}
+
+#[tauri::command(async)]
 fn open_in_editor(
     cwd: String,
     path: String,
     line: Option<u32>,
     column: Option<u32>,
+    app: Option<String>,
 ) -> Result<(), String> {
     let target = resolve_editor_target_path(&cwd, &path)?;
-    launch_in_idea(&target, line, column)
+    launch_file_in_editor(&target, line, column, app.as_deref())
+}
+
+fn validate_existing_directory(cwd: &str) -> Result<PathBuf, String> {
+    let trimmed = cwd.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return Err("目录路径无效".to_string());
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_dir() {
+        return Err(format!("目录不存在：{trimmed}"));
+    }
+    path.canonicalize().map_err(|error| format!("无法访问目录：{error}"))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_terminal_app_name(app: Option<&str>) -> &'static str {
+    match app.unwrap_or("auto") {
+        "iterm" => "iTerm",
+        "warp" => "Warp",
+        "ghostty" => "Ghostty",
+        _ => "Terminal",
+    }
+}
+
+#[tauri::command(async)]
+fn open_in_terminal(cwd: String, app: Option<String>) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let dir = validate_existing_directory(&cwd)?;
+    #[cfg(target_os = "macos")]
+    {
+        let app_name = macos_terminal_app_name(app.as_deref());
+        let status = Command::new("/usr/bin/open")
+            .args(["-a", app_name])
+            .arg(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|error| format!("无法打开终端（{app_name}）：{error}"))?;
+        if status.success() {
+            return Ok(());
+        }
+        return Err(format!("未找到或无法打开终端应用：{app_name}"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        Command::new("cmd")
+            .args(["/C", "start", "cmd", "/K"])
+            .current_dir(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("无法打开终端：{error}"))?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = app;
+        for bin in ["x-terminal-emulator", "gnome-terminal", "konsole", "xterm"] {
+            if Command::new(bin)
+                .current_dir(&dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        Err("未找到可用的本地终端应用".to_string())
+    }
+}
+
+fn editor_goto_spec(file: &Path, line: Option<u32>, column: Option<u32>) -> String {
+    let base = file.to_string_lossy().into_owned();
+    match (line.filter(|l| *l > 0), column.filter(|c| *c > 0)) {
+        (Some(l), Some(c)) => format!("{base}:{l}:{c}"),
+        (Some(l), None) => format!("{base}:{l}"),
+        _ => base,
+    }
+}
+
+fn launch_cli_editor(bin: &str, args: &[String]) -> bool {
+    use std::process::{Command, Stdio};
+    Command::new(bin)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
+}
+
+fn launch_file_in_editor(file: &Path, line: Option<u32>, column: Option<u32>, app: Option<&str>) -> Result<(), String> {
+    let preference = app.unwrap_or("auto");
+    match preference {
+        "cursor" => {
+            if launch_cli_editor("cursor", &["--goto".into(), editor_goto_spec(file, line, column)]) {
+                return Ok(());
+            }
+            #[cfg(target_os = "macos")]
+            if open_with_macos_app("Cursor", file) {
+                return Ok(());
+            }
+            Err("未找到 Cursor，请确认已安装或配置 cursor 命令".to_string())
+        }
+        "vscode" => {
+            if launch_cli_editor("code", &["--goto".into(), editor_goto_spec(file, line, column)]) {
+                return Ok(());
+            }
+            #[cfg(target_os = "macos")]
+            if open_with_macos_app("Visual Studio Code", file) {
+                return Ok(());
+            }
+            Err("未找到 Visual Studio Code，请确认已安装或配置 code 命令".to_string())
+        }
+        "zed" => {
+            if launch_cli_editor("zed", &[editor_goto_spec(file, line, column)]) {
+                return Ok(());
+            }
+            #[cfg(target_os = "macos")]
+            if open_with_macos_app("Zed", file) {
+                return Ok(());
+            }
+            Err("未找到 Zed，请确认已安装或配置 zed 命令".to_string())
+        }
+        "idea" => launch_in_idea(file, line, column),
+        _ => {
+            if launch_in_idea(file, line, column).is_ok() {
+                return Ok(());
+            }
+            if launch_cli_editor("cursor", &["--goto".into(), editor_goto_spec(file, line, column)])
+                || launch_cli_editor("code", &["--goto".into(), editor_goto_spec(file, line, column)])
+                || launch_cli_editor("zed", &[editor_goto_spec(file, line, column)])
+            {
+                return Ok(());
+            }
+            #[cfg(target_os = "macos")]
+            for app_name in ["Cursor", "Visual Studio Code", "Zed"] {
+                if open_with_macos_app(app_name, file) {
+                    return Ok(());
+                }
+            }
+            Err("未找到本地代码编辑器（IDEA / Cursor / VS Code / Zed）".to_string())
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn open_with_macos_app(app_name: &str, target: &Path) -> bool {
+    use std::process::{Command, Stdio};
+    Command::new("/usr/bin/open")
+        .args(["-a", app_name])
+        .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[tauri::command(async)]
+fn open_directory(cwd: String, target: Option<String>, app: Option<String>) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let dir = validate_existing_directory(&cwd)?;
+    if target.as_deref() == Some("editor") {
+        let dir_arg = dir.to_string_lossy().into_owned();
+        match app.as_deref().unwrap_or("auto") {
+            "idea" => {
+                if let Some(cli) = find_idea_cli() {
+                    if launch_cli_editor(cli.to_string_lossy().as_ref(), &[dir_arg]) {
+                        return Ok(());
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                for app_name in ["IntelliJ IDEA", "IntelliJ IDEA Ultimate", "IntelliJ IDEA CE"] {
+                    if open_with_macos_app(app_name, &dir) {
+                        return Ok(());
+                    }
+                }
+                return Err("未找到 IntelliJ IDEA".to_string());
+            }
+            "cursor" => {
+                if launch_cli_editor("cursor", &[dir_arg]) {
+                    return Ok(());
+                }
+                #[cfg(target_os = "macos")]
+                if open_with_macos_app("Cursor", &dir) {
+                    return Ok(());
+                }
+                return Err("未找到 Cursor".to_string());
+            }
+            "vscode" => {
+                if launch_cli_editor("code", &[dir_arg]) {
+                    return Ok(());
+                }
+                #[cfg(target_os = "macos")]
+                if open_with_macos_app("Visual Studio Code", &dir) {
+                    return Ok(());
+                }
+                return Err("未找到 Visual Studio Code".to_string());
+            }
+            "zed" => {
+                if launch_cli_editor("zed", &[dir_arg]) {
+                    return Ok(());
+                }
+                #[cfg(target_os = "macos")]
+                if open_with_macos_app("Zed", &dir) {
+                    return Ok(());
+                }
+                return Err("未找到 Zed".to_string());
+            }
+            _ => {
+                if let Some(cli) = find_idea_cli() {
+                    if launch_cli_editor(cli.to_string_lossy().as_ref(), &[dir_arg.clone()]) {
+                        return Ok(());
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                for app_name in [
+                    "IntelliJ IDEA",
+                    "IntelliJ IDEA Ultimate",
+                    "IntelliJ IDEA CE",
+                    "Cursor",
+                    "Visual Studio Code",
+                    "Zed",
+                ] {
+                    if open_with_macos_app(app_name, &dir) {
+                        return Ok(());
+                    }
+                }
+                for bin in ["cursor", "code", "zed"] {
+                    if launch_cli_editor(bin, &[dir_arg.clone()]) {
+                        return Ok(());
+                    }
+                }
+                return Err("未找到本地代码编辑器（IDEA / Cursor / VS Code / Zed）".to_string());
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let status = Command::new("/usr/bin/open")
+            .arg(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|error| format!("无法打开访达：{error}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("无法在访达中打开目录".to_string())
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer")
+            .arg(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("无法打开资源管理器：{error}"))?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("无法打开文件管理器：{error}"))?;
+        Ok(())
+    }
 }
 
 /// Only an existing SKILL.md named by absolute path may be revealed.
@@ -553,7 +1479,7 @@ fn skill_file(path: &str) -> Result<std::path::PathBuf, String> {
     Ok(target)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn reveal_skill(path: String) -> Result<(), String> {
     let target = skill_file(&path)?;
     let status = std::process::Command::new("/usr/bin/open")
@@ -568,7 +1494,7 @@ fn reveal_skill(path: String) -> Result<(), String> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_system_fonts() -> Vec<String> {
     #[cfg(target_os = "macos")]
     {
@@ -1158,6 +2084,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .manage(agent_cli::Runs::default())
+        .manage(TerminalRuns::default())
         .setup(|app| {
             let handle = app.handle().clone();
             std::thread::spawn(move || prune_unused_attachments(&handle));
@@ -1173,9 +2100,7 @@ pub fn run() {
             save_run_settings,
             load_workspace_state,
             save_workspace_state,
-            append_audit_record,
-            load_audit_records,
-            clear_audit_records,
+            current_git_branch,
             load_git_diff_summary,
             load_git_change_marks,
             load_git_file_patch,
@@ -1186,15 +2111,25 @@ pub fn run() {
             checkpoint::finish_checkpoint,
             checkpoint::restore_checkpoint,
             restore_git_changes,
+            commit_git_changes,
+            merge_task_worktree,
+            remove_task_worktree,
+            run_workspace_command,
+            start_workspace_command,
+            cancel_workspace_command,
             list_directory,
             read_file,
             read_referenced_file,
+            search_workspace_files,
             write_file,
             open_in_editor,
+            open_in_terminal,
+            open_directory,
             reveal_skill,
             list_system_fonts,
             save_attachment,
             list_models,
+            mcp_probe::probe_mcp_server,
             codex_config_model,
             codex_model_list,
             notifications::task_notification,
@@ -1205,8 +2140,15 @@ pub fn run() {
             bots::read_bot_file,
             bots::write_bot_file
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run tauri app");
+        .build(tauri::generate_context!())
+        .expect("failed to build tauri app")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(runs) = app_handle.try_state::<TerminalRuns>() {
+                    kill_all_terminal_runs(&runs);
+                }
+            }
+        });
 }
 
 #[cfg(test)]
@@ -1351,6 +2293,7 @@ mod tests {
             )
         };
         let before = snapshot();
+        assert_eq!(current_git_branch(cwd.clone()).unwrap(), git(&["branch", "--show-current"]).trim());
         let marks = load_git_change_marks(cwd.clone()).unwrap();
         assert_eq!(snapshot().2, before.2);
         assert_eq!(snapshot(), before);
@@ -1617,6 +2560,291 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn validates_directory_targets_for_terminal_and_editor() {
+        let root = temp_test_dir("open-dir");
+        std::fs::create_dir_all(&root).expect("create root");
+        let file = root.join("readme.md");
+        std::fs::write(&file, "hi").expect("write file");
+
+        assert!(validate_existing_directory(root.to_str().unwrap()).is_ok());
+        assert!(validate_existing_directory("").is_err());
+        assert!(validate_existing_directory("bad\npath").is_err());
+        assert!(validate_existing_directory(file.to_str().unwrap()).is_err());
+        assert!(validate_existing_directory(root.join("missing").to_str().unwrap()).is_err());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn searches_workspace_files_and_skips_ignored_dirs() {
+        let root = temp_test_dir("search-files");
+        std::fs::create_dir_all(root.join("src/components")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        std::fs::write(root.join("src/App.tsx"), "").unwrap();
+        std::fs::write(root.join("src/components/Composer.tsx"), "").unwrap();
+        std::fs::write(root.join("node_modules/pkg/Composer.tsx"), "").unwrap();
+
+        let results = find_workspace_files(&root, "composer", 10);
+        assert_eq!(results, vec!["src/components/Composer.tsx".to_string()]);
+        assert_eq!(
+            editor_goto_spec(Path::new("/repo/a.ts"), Some(12), Some(4)),
+            "/repo/a.ts:12:4"
+        );
+        assert_eq!(
+            editor_goto_spec(Path::new("/repo/a.ts"), Some(12), None),
+            "/repo/a.ts:12"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn runs_workspace_command_and_commits_git_changes() {
+        let root = temp_test_dir("cmd-commit");
+        std::fs::create_dir_all(&root).unwrap();
+        let cwd = root.to_string_lossy().into_owned();
+        run_git(&root, &["init", "-q"]).unwrap();
+        run_git(&root, &["config", "user.email", "test@example.invalid"]).unwrap();
+        run_git(&root, &["config", "user.name", "test"]).unwrap();
+        std::fs::write(root.join("hello.txt"), "hello\n").unwrap();
+
+        let out = run_workspace_command(cwd.clone(), "echo botyard-ok".into()).unwrap();
+        assert_eq!(out.exit_code, 0);
+        assert!(out.stdout.contains("botyard-ok"));
+
+        let summary = commit_git_changes(cwd.clone(), "init commit".into(), vec!["hello.txt".into()]).unwrap();
+        assert!(summary.contains("init commit"));
+        assert!(commit_git_changes(cwd.clone(), "empty".into(), vec![]).is_err());
+        assert!(commit_git_changes(cwd, "no changes left".into(), vec!["hello.txt".into()]).is_err());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn commit_only_touches_the_listed_files_and_leaves_other_staged_changes_staged() {
+        let root = temp_test_dir("commit-scoped");
+        std::fs::create_dir_all(&root).unwrap();
+        let cwd = root.to_string_lossy().into_owned();
+        run_git(&root, &["init", "-q"]).unwrap();
+        run_git(&root, &["config", "user.email", "test@example.invalid"]).unwrap();
+        run_git(&root, &["config", "user.name", "test"]).unwrap();
+
+        // First commit ever, two unrelated changes: only one is on the card.
+        std::fs::write(root.join("a.txt"), "A content\n").unwrap();
+        std::fs::write(root.join("b.txt"), "B content\n").unwrap();
+        run_git(&root, &["add", "--", "b.txt"]).unwrap();
+
+        let summary = commit_git_changes(cwd.clone(), "only a".into(), vec!["a.txt".into()]).unwrap();
+        assert!(summary.contains("only a"));
+
+        let status = run_git(&root, &["status", "--porcelain"]).unwrap();
+        assert_eq!(status.trim(), "A  b.txt", "b.txt must stay staged, not committed");
+        let head_files = run_git(&root, &["show", "--name-only", "--format=", "HEAD"]).unwrap();
+        assert_eq!(head_files.trim(), "a.txt");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn commit_handles_deletions_and_file_names_with_spaces() {
+        let root = temp_test_dir("commit-delete-space");
+        std::fs::create_dir_all(&root).unwrap();
+        let cwd = root.to_string_lossy().into_owned();
+        run_git(&root, &["init", "-q"]).unwrap();
+        run_git(&root, &["config", "user.email", "test@example.invalid"]).unwrap();
+        run_git(&root, &["config", "user.name", "test"]).unwrap();
+        std::fs::write(root.join("gone.txt"), "to be deleted\n").unwrap();
+        std::fs::write(root.join("with space.txt"), "x\n").unwrap();
+        run_git(&root, &["add", "-A"]).unwrap();
+        run_git(&root, &["commit", "-qm", "base"]).unwrap();
+
+        std::fs::remove_file(root.join("gone.txt")).unwrap();
+        std::fs::write(root.join("with space.txt"), "changed\n").unwrap();
+
+        let summary = commit_git_changes(
+            cwd,
+            "delete and edit".into(),
+            vec!["gone.txt".into(), "with space.txt".into()],
+        ).unwrap();
+        assert!(summary.contains("delete and edit"));
+        assert_eq!(run_git(&root, &["status", "--porcelain"]).unwrap().trim(), "");
+        assert!(!root.join("gone.txt").exists());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn commit_rejects_a_path_escaping_the_repository() {
+        let root = temp_test_dir("commit-escape");
+        std::fs::create_dir_all(&root).unwrap();
+        let cwd = root.to_string_lossy().into_owned();
+        run_git(&root, &["init", "-q"]).unwrap();
+        run_git(&root, &["config", "user.email", "test@example.invalid"]).unwrap();
+        run_git(&root, &["config", "user.name", "test"]).unwrap();
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+
+        assert!(commit_git_changes(cwd.clone(), "bad".into(), vec!["../escape.txt".into()]).is_err());
+        assert!(commit_git_changes(cwd, "bad".into(), vec!["/etc/passwd".into()]).is_err());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn commit_does_not_glob_match_bracketed_file_names() {
+        let root = temp_test_dir("commit-glob");
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let cwd = root.to_string_lossy().into_owned();
+        run_git(&root, &["init", "-q"]).unwrap();
+        run_git(&root, &["config", "user.email", "test@example.invalid"]).unwrap();
+        run_git(&root, &["config", "user.name", "test"]).unwrap();
+        std::fs::write(root.join("app/[id].tsx"), "a\n").unwrap();
+        std::fs::write(root.join("app/i.tsx"), "i\n").unwrap();
+        run_git(&root, &["add", "-A"]).unwrap();
+        run_git(&root, &["commit", "-qm", "base"]).unwrap();
+
+        std::fs::write(root.join("app/[id].tsx"), "a2\n").unwrap();
+        std::fs::write(root.join("app/i.tsx"), "i2\n").unwrap();
+
+        let summary = commit_git_changes(cwd, "only bracket".into(), vec!["app/[id].tsx".into()]).unwrap();
+        assert!(summary.contains("only bracket"));
+
+        let status = run_git(&root, &["status", "--porcelain"]).unwrap();
+        assert_eq!(status.trim_end(), " M app/i.tsx", "i.tsx must not be swept in by [id] glob matching");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn commit_handles_an_already_staged_deletion_and_a_rename() {
+        let root = temp_test_dir("commit-staged-delete-rename");
+        std::fs::create_dir_all(&root).unwrap();
+        let cwd = root.to_string_lossy().into_owned();
+        run_git(&root, &["init", "-q"]).unwrap();
+        run_git(&root, &["config", "user.email", "test@example.invalid"]).unwrap();
+        run_git(&root, &["config", "user.name", "test"]).unwrap();
+        std::fs::write(root.join("gone.txt"), "to be deleted\n").unwrap();
+        std::fs::write(root.join("old.txt"), "to be renamed\n").unwrap();
+        run_git(&root, &["add", "-A"]).unwrap();
+        run_git(&root, &["commit", "-qm", "base"]).unwrap();
+
+        // Already staged via `git rm` / `git mv` before the commit card runs `add` again.
+        run_git(&root, &["rm", "-q", "gone.txt"]).unwrap();
+        run_git(&root, &["mv", "old.txt", "new.txt"]).unwrap();
+
+        let summary = commit_git_changes(
+            cwd,
+            "staged delete and rename".into(),
+            vec!["gone.txt".into(), "old.txt".into(), "new.txt".into()],
+        )
+        .unwrap();
+        assert!(summary.contains("staged delete and rename"));
+        assert_eq!(run_git(&root, &["status", "--porcelain"]).unwrap().trim(), "");
+        assert!(!root.join("gone.txt").exists());
+        assert!(root.join("new.txt").exists());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn merge_refuses_when_main_repo_has_an_unfinished_merge_with_a_hand_made_resolution() {
+        let root = temp_test_dir("merge-unfinished");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| run_git(&root, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "user.name", "test"]);
+        std::fs::write(root.join("a.txt"), "base\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+
+        git(&["checkout", "-qb", "other"]);
+        std::fs::write(root.join("a.txt"), "other version\n").unwrap();
+        git(&["commit", "-qam", "other change"]);
+
+        git(&["checkout", "-q", "main"]);
+        std::fs::write(root.join("a.txt"), "main diverges\n").unwrap();
+        git(&["commit", "-qam", "main diverges"]);
+
+        git(&["checkout", "-qb", "task"]);
+        std::fs::write(root.join("a.txt"), "task version\n").unwrap();
+        git(&["commit", "-qam", "task change"]);
+
+        git(&["checkout", "-q", "main"]);
+        // An unrelated merge is left unfinished, with the conflict already hand-resolved but not committed.
+        assert!(run_git(&root, &["merge", "--no-ff", "other"]).is_err());
+        std::fs::write(root.join("a.txt"), "hand-resolved\n").unwrap();
+        git(&["add", "a.txt"]);
+        let before_merge_head = std::fs::read(root.join(".git/MERGE_HEAD")).unwrap();
+
+        let result = merge_task_branch_into(&root, "task", "main");
+        assert!(result.is_err());
+        assert!(root.join(".git/MERGE_HEAD").exists(), "unrelated merge must not be aborted");
+        assert_eq!(std::fs::read(root.join(".git/MERGE_HEAD")).unwrap(), before_merge_head);
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "hand-resolved\n");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn merge_aborts_only_a_conflict_it_caused_itself() {
+        let root = temp_test_dir("merge-conflict");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| run_git(&root, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "user.name", "test"]);
+        std::fs::write(root.join("a.txt"), "base\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+
+        git(&["checkout", "-qb", "task"]);
+        std::fs::write(root.join("a.txt"), "task version\n").unwrap();
+        git(&["commit", "-qam", "task change"]);
+
+        git(&["checkout", "-q", "main"]);
+        std::fs::write(root.join("a.txt"), "main version\n").unwrap();
+        git(&["commit", "-qam", "main change"]);
+        let main_head_before = run_git(&root, &["rev-parse", "HEAD"]).unwrap();
+
+        let result = merge_task_branch_into(&root, "task", "main");
+        let err = result.expect_err("conflicting merge must fail");
+        assert!(err.contains("冲突"), "{err}");
+        assert!(!root.join(".git/MERGE_HEAD").exists(), "the conflicted merge must be aborted");
+        assert_eq!(run_git(&root, &["rev-parse", "HEAD"]).unwrap(), main_head_before);
+        assert_eq!(run_git(&root, &["status", "--porcelain"]).unwrap().trim(), "");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "main version\n");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn merge_works_normally_when_nothing_is_in_progress() {
+        let root = temp_test_dir("merge-normal");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| run_git(&root, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "user.name", "test"]);
+        std::fs::write(root.join("a.txt"), "base\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+
+        git(&["checkout", "-qb", "task"]);
+        std::fs::write(root.join("c.txt"), "new file\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "task change"]);
+        git(&["checkout", "-q", "main"]);
+
+        let message = merge_task_branch_into(&root, "task", "main").unwrap();
+        assert!(message.contains("task"), "{message}");
+        assert!(root.join("c.txt").exists());
+        assert!(!root.join(".git/MERGE_HEAD").exists());
+        assert_eq!(run_git(&root, &["status", "--porcelain"]).unwrap().trim(), "");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     fn temp_test_dir(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
             "codebench-{}-{}",
@@ -1628,6 +2856,256 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&path);
         path
+    }
+
+    #[test]
+    fn drain_terminal_pipe_shows_a_one_time_truncation_notice_but_keeps_draining() {
+        let cap = 10usize;
+        // Each line is 5 bytes ("aaaa\n"); after 2 lines (10 bytes) the cap is reached, so the
+        // 3rd and 4th lines must still be read (draining the pipe) but held back from `emit`.
+        let data = "aaaa\naaaa\naaaa\naaaa\n".to_string();
+        let cursor = std::io::Cursor::new(data.into_bytes());
+        let mut emitted: Vec<(String, bool)> = Vec::new();
+        drain_terminal_pipe(cursor, cap, |chunk, truncated| emitted.push((chunk, truncated)));
+        assert_eq!(emitted.iter().filter(|(_, t)| !t).count(), 2, "{emitted:?}");
+        assert_eq!(emitted.iter().filter(|(_, t)| *t).count(), 1, "{emitted:?}");
+        assert!(matches!(emitted.last(), Some((_, true))));
+    }
+
+    #[test]
+    fn drain_terminal_pipe_handles_non_utf8_bytes_without_stopping() {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"line one\n");
+        data.extend_from_slice(&[0xFF, 0xFE, b'\n']);
+        data.extend_from_slice("中文行\n".as_bytes());
+        let cursor = std::io::Cursor::new(data);
+        let mut lines: Vec<String> = Vec::new();
+        drain_terminal_pipe(cursor, 1024 * 1024, |chunk, truncated| {
+            assert!(!truncated);
+            lines.push(chunk);
+        });
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[0], "line one\n");
+        assert!(lines[1].contains('\u{FFFD}'), "{:?}", lines[1]);
+        assert_eq!(lines[2], "中文行\n");
+    }
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn kill_all_terminal_runs_terminates_every_tracked_process() {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 30"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let runs = TerminalRuns::default();
+        runs.0.lock().unwrap().insert("run-1".to_string(), pid);
+
+        kill_all_terminal_runs(&runs);
+
+        let mut exited = false;
+        for _ in 0..50 {
+            if let Ok(Some(_)) = child.try_wait() {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(exited, "process should have been killed");
+        assert!(runs.0.lock().unwrap().is_empty());
+    }
+
+    /// Spawns a process that actively ignores SIGTERM (not merely a shell wrapper whose child
+    /// would still die from a process-group TERM) as its own process group leader, so a plain
+    /// TERM can never stop it — only escalating to KILL can.
+    #[cfg(not(target_os = "windows"))]
+    fn spawn_term_ignoring_process() -> std::process::Child {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        let mut child = std::process::Command::new("python3")
+            .args(["-c", "import signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready'); sys.stdout.flush(); time.sleep(30)"])
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Wait for the handler to actually be installed before returning — otherwise a TERM sent
+        // immediately after spawn can race ahead of `signal.signal(...)` and kill the process via
+        // the default disposition, making the test non-deterministic.
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "ready");
+        child
+    }
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn kill_terminal_process_escalates_to_kill_when_term_is_ignored() {
+        let mut child = spawn_term_ignoring_process();
+        let pid = child.id();
+
+        let started = std::time::Instant::now();
+        kill_terminal_process(pid);
+        assert!(started.elapsed() < std::time::Duration::from_secs(3), "escalation took too long");
+
+        let mut exited = false;
+        for _ in 0..50 {
+            if let Ok(Some(_)) = child.try_wait() {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(exited, "a TERM-ignoring process should still be killed");
+    }
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn kill_all_terminal_runs_bounds_total_wait_regardless_of_how_many_runs_ignore_term() {
+        let runs = TerminalRuns::default();
+        let mut children = Vec::new();
+        for i in 0..3 {
+            let child = spawn_term_ignoring_process();
+            runs.0.lock().unwrap().insert(format!("run-{i}"), child.id());
+            children.push(child);
+        }
+
+        let started = std::time::Instant::now();
+        kill_all_terminal_runs(&runs);
+        // Bounded by one shared ~1s wait window, not one per tracked run.
+        assert!(started.elapsed() < std::time::Duration::from_millis(2500), "wait was not bounded");
+
+        for child in &mut children {
+            let mut exited = false;
+            for _ in 0..50 {
+                if let Ok(Some(_)) = child.try_wait() {
+                    exited = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(exited, "every TERM-ignoring process should still be killed");
+        }
+        assert!(runs.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn cancel_terminal_run_keeps_the_record_until_the_process_actually_exits() {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 30"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let runs = TerminalRuns::default();
+        runs.0.lock().unwrap().insert("run-1".to_string(), pid);
+
+        cancel_terminal_run(&runs, "run-1");
+        // Removal is the wait-thread's job once the process actually exits (simulated here by
+        // start_workspace_command), not cancel_terminal_run's — so app-exit cleanup can still
+        // reach this pid while termination is still in flight on its background thread.
+        assert_eq!(runs.0.lock().unwrap().get("run-1").copied(), Some(pid));
+
+        let mut exited = false;
+        for _ in 0..50 {
+            if let Ok(Some(_)) = child.try_wait() {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(exited, "process should have been killed");
+    }
+
+    /// Spawns a TERM-ignoring python3 process as the CHILD of a plain shell (both in the shell's
+    /// own new process group) and waits for a "ready" handshake carrying python3's own pid, so
+    /// the handler is installed before the caller sends any signal. Also spawns a thread that
+    /// reaps the shell the moment it exits (it dies from TERM almost immediately, well before its
+    /// ignoring child does) — without that, the shell lingers as a zombie, whose pid still
+    /// answers a liveness check regardless of whether that check targets a single pid or the whole
+    /// group, masking the very difference this test exists to catch. Returns (the group's pid,
+    /// i.e. the shell's own pid; python3's own pid).
+    #[cfg(not(target_os = "windows"))]
+    fn spawn_term_ignoring_child_under_a_shell() -> (u32, u32) {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        // Matches start_workspace_command's own shell invocation exactly (`/bin/zsh -lc`, a login
+        // shell) — a plain non-login `sh -c` does not reproduce this: it does not actually die
+        // from TERM while waiting on this foreground child, so the scenario never arises.
+        // The trailing `; true` is load-bearing: zsh exec-replaces itself (same pid) for a single
+        // simple command, so python3 and the "shell" would literally be one process with no
+        // separate orphan to leak. A statement after the command forces zsh to fork instead.
+        let script = "import os, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(os.getpid()); sys.stdout.flush(); time.sleep(30)";
+        let mut shell = std::process::Command::new("/bin/zsh")
+            .args(["-lc", &format!("python3 -c \"{script}\"; true")])
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = shell.id();
+        let mut line = String::new();
+        BufReader::new(shell.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let child_pid: u32 = line.trim().parse().unwrap();
+        std::thread::spawn(move || {
+            let _ = shell.wait();
+        });
+        (pid, child_pid)
+    }
+
+    /// Independent of `terminal_process_alive` (the function under test): asks the OS directly
+    /// whether this exact pid still exists, so the test's oracle can't be fooled by the very bug
+    /// (checking only the group leader, not the orphaned child) it exists to catch.
+    #[cfg(not(target_os = "windows"))]
+    fn pid_exists(pid: u32) -> bool {
+        std::process::Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn kill_terminal_process_still_kills_a_term_ignoring_child_after_its_own_shell_has_already_exited() {
+        let (pid, child_pid) = spawn_term_ignoring_child_under_a_shell();
+
+        kill_terminal_process(pid);
+
+        let mut child_gone = false;
+        for _ in 0..50 {
+            if !pid_exists(child_pid) {
+                child_gone = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(child_gone, "the orphaned TERM-ignoring child should have been killed too");
+    }
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn kill_all_terminal_runs_still_kills_a_term_ignoring_child_after_its_own_shell_has_already_exited() {
+        let (pid, child_pid) = spawn_term_ignoring_child_under_a_shell();
+        let runs = TerminalRuns::default();
+        runs.0.lock().unwrap().insert("run-1".to_string(), pid);
+
+        kill_all_terminal_runs(&runs);
+
+        let mut child_gone = false;
+        for _ in 0..50 {
+            if !pid_exists(child_pid) {
+                child_gone = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(child_gone, "the orphaned TERM-ignoring child should have been killed too");
+        assert!(runs.0.lock().unwrap().is_empty());
     }
 }
 
@@ -1643,7 +3121,7 @@ fn codex_config_model() -> Option<String> {
     Some(config.get("model")?.as_str()?.to_owned())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn codex_model_list() -> Option<Vec<String>> {
     let bytes = std::fs::read(codex_home()?.join("models_cache.json")).ok()?;
     let cache: serde_json::Value = serde_json::from_slice(&bytes).ok()?;

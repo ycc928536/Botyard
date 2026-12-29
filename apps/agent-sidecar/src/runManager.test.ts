@@ -1,7 +1,7 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ClaudeTurnRequest, PermissionMode, SidecarCommand, SidecarEnvelope } from "@app/protocol";
 import type { Query as SdkQuery } from "@anthropic-ai/claude-agent-sdk";
@@ -957,4 +957,62 @@ it("fast-fails on unreachable api_retry and typed assistant model_not_found, wit
   await waitFor(() => expect(proseEmit.mock.calls.some(([e]) => e.event?.type === "result")).toBe(true));
   expect(proseEmit.mock.calls.some(([e]) => e.event?.type === "error")).toBe(false);
   prose.close();
+});
+
+describe("a silent model", () => {
+  const toolUse = { type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "make" } }] } };
+  const toolResult = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } };
+
+  async function silentRun() {
+    vi.useFakeTimers();
+    const controlled = controllableQuery();
+    const close = vi.fn();
+    controlled.query.close = close;
+    const query = vi.fn<ClaudeQueryFunction>(() => controlled.query);
+    const envelopes: SidecarEnvelope[] = [];
+    const manager = new RunManager({ query, emit: envelope => { envelopes.push(envelope); }, stallTimeoutMs: 60_000 });
+    await manager.handle(startCommand());
+    const errors = () => envelopes.flatMap(item => item.type === "event" && item.event.type === "error" ? [item.event.message] : []);
+    return { controlled, close, envelopes, manager, errors, canUseTool: query.mock.calls[0]![0].options.canUseTool };
+  }
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("is stopped with an explanation, and leaves no timer behind", async () => {
+    const { controlled, close, manager, errors } = await silentRun();
+    await vi.advanceTimersByTimeAsync(50_000);
+    controlled.emit(toolUse);
+    controlled.emit(toolResult);
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(errors()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(errors()).toEqual([expect.stringContaining("没有收到任何事件")]);
+    expect(close).toHaveBeenCalledOnce();
+    expect(manager.hasRun("run-1")).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("is not blamed for a long-running tool", async () => {
+    const { controlled, manager, errors } = await silentRun();
+    controlled.emit(toolUse);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(errors()).toEqual([]);
+    controlled.emit(toolResult);
+    controlled.emit({ type: "result", subtype: "success", result: "done" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(manager.hasRun("run-1")).toBe(false);
+    expect(errors()).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("is not blamed while the user decides on an approval", async () => {
+    const { envelopes, manager, errors, canUseTool } = await silentRun();
+    const decision = canUseTool("Edit", {});
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(errors()).toEqual([]);
+    const asked = envelopes.flatMap(item => item.type === "event" && item.event.type === "approval_request" ? [item.event.approvalId] : [])[0]!;
+    await manager.handle({ type: "approval_decision", runId: "run-1", approvalId: asked, behavior: "allow" });
+    await expect(decision).resolves.toMatchObject({ behavior: "allow" });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(errors()).toHaveLength(1);
+  });
 });

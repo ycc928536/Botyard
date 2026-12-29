@@ -1,0 +1,183 @@
+.split-thread-pane {
+  position: relative;
+  container: secondary / inline-size;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-bg);
+  border: 0;
+  border-radius: var(--stage-radius, 12px);
+  box-shadow: var(--stage-shadow, 0 0 0 1px color-mix(in srgb, var(--border-color) 46%, transparent), 0 1px 2px rgba(16, 24, 40, 0.04));
+  overflow: hidden;
+  animation: drawer-slide-in 190ms cubic-bezier(0.22, 0.9, 0.24, 1) backwards;
+}
+
+.chat-layout:has(.split-thread-pane) > main.thread-view {
+  flex: 1 1 0;
+  min-width: 0;
+  --column-gutter: clamp(14px, 1.8vw, 24px);
+}
+
+.split-pane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-color) 42%, transparent);
+  background: var(--surface-bg);
+  flex: none;
+}
+
+.split-pane-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.split-pane-ws {
+  font-size: 12.5px;
+  font-weight: var(--fw-500);
+  color: var(--text-muted);
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.split-pane-title strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: var(--fw-600);
+  color: var(--text-primary);
+}
+
+.split-pane-runtime {
+  flex: none;
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: var(--fw-550);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+}
+
+.split-pane-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.split-pane-btn {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.split-pane-btn:hover {
+  background: var(--surface-muted);
+  color: var(--text-primary);
+}
+
+.split-thread-pane .conversation {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+  padding: 18px clamp(14px, 1.8vw, 24px) 20px;
+  overflow-y: auto;
+}
+
+.split-thread-pane[data-welcome="true"] .conversation {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.split-thread-pane > .composer-stack.split-composer-stack {
+  position: relative;
+  inset: auto;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  transform: none;
+  flex: none;
+  width: min(760px, calc(100% - 40px));
+  max-width: calc(100% - 28px);
+  margin: 0 auto 18px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.split-thread-pane[data-welcome="false"] .split-composer-stack::before {
+  content: "";
+  position: absolute;
+  left: -14px;
+  right: -14px;
+  bottom: calc(100% - 2px);
+  height: 20px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--surface-bg));
+}
+
+.split-thread-pane[data-runtime="sdk"] form.composer::after { --composer-ring: #d97757; }
+.split-thread-pane[data-runtime="codex"] form.composer::after { --composer-ring: #0ea5e9; }
+
+.thread-topbar .split-toggle-btn {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.thread-topbar .split-toggle-btn:hover {
+  background: var(--surface-muted);
+  color: var(--text-primary);
+}
+
+.thread-topbar .split-toggle-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent-color);
+}
+
+/* Reserve two usable conversation columns, even with a saved wide inspector. */
+.chat-layout:has(.split-thread-pane) > .right-panel {
+  max-width: max(300px, 100% - 680px);
+}
+@container chat (width < 920px) {
+  .split-thread-pane:has(+ .right-panel:not([hidden])) { display: none; }
+  .chat-layout > .right-panel { max-width: 100%; }
+}
+@container secondary (width < 480px) {
+  .split-pane-header { padding-inline: 6px; gap: 2px; }
+  .split-pane-title :is(.split-pane-ws, .title-sep, .split-pane-runtime) { display: none; }
+  .split-pane-actions { gap: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .split-thread-pane {
+    animation: none;
+  }
+}

@@ -1,6 +1,8 @@
 import type { Bot } from "../utils/bots";
 import type { BotPolicy } from "../utils/botPolicy";
 import type { RunSettings } from "../types/app";
+import { activeModelProfile } from "../utils/misc";
+import { profileModels } from "./settings/shared";
 
 export function BotPolicyFields({bot,settings,update}: {bot:Bot;settings:RunSettings;update:(bot:Bot)=>void}) {
   const p = bot.policy ?? {};
@@ -20,7 +22,10 @@ export function BotPolicyFields({bot,settings,update}: {bot:Bot;settings:RunSett
         {settings.modelProfiles.map(item=><option key={item.id} value={item.id}>{item.name} · {item.model || "默认"} · {item.apiKey?"已填密钥":"未填密钥"}</option>)}
       </select></label>
       <small>在模型管理中为不同密钥新建配置。绑定配置后使用 Claude SDK。</small>
-      <label>SDK 模型 ID<input placeholder="沿用配置中的模型" value={bot.sdkModel ?? ""} onChange={e=>update({...bot,sdkModel:e.target.value})}/></label>
+      <label>SDK 模型 ID<input list={"bot-models-" + bot.id} placeholder="沿用配置中的模型" value={bot.sdkModel ?? ""} onChange={e=>update({...bot,sdkModel:e.target.value})}/>
+        <datalist id={"bot-models-" + bot.id}>
+          {profileModels(settings.modelProfiles.find(item=>item.id===p.profileId) ?? activeModelProfile(settings)).map(id=><option key={id} value={id}/>)}
+        </datalist></label>
       <label>每次 SDK 调用预算（美元）<input type="number" min="0.001" step="any" placeholder="沿用工作台" value={p.usd ?? ""}
         onChange={e=>patch({usd:e.target.valueAsNumber || undefined, runtime:"sdk"})}/></label>
       {!bot.noTools && <><label className="bot-check"><input type="checkbox" checked={!!p.servers}

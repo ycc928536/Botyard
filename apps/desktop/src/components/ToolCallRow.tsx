@@ -163,7 +163,7 @@ export function ToolCallRow({ call, active, index }: { call: ToolCall; active: b
             }, () => undefined);
           }}>{copied ? "已复制" : "复制"}</button>
           <pre>{output}</pre>
-          {call.outputTruncated && <small>输出过长，已截断显示。完整内容见运行详情。</small>}
+          {call.outputTruncated && <small>输出过长，只保留了前面的部分。</small>}
         </div>
       )}
     </div>

@@ -37,7 +37,6 @@ const phases = {
 };
 
 export function TeamPanel({ team, bots, progress, onMention, onKeep, busy }: TeamPanelProps) {
-  const [expanded, setExpanded] = useState(false);
   const phase = progress?.phase;
   const members = [...new Set([team.coordinatorId, ...team.memberIds])].map(id => bots.find(bot => bot.id === id)).filter((bot): bot is Bot => !!bot);
   const temporary = new Map<string, Bot>();
@@ -45,43 +44,36 @@ export function TeamPanel({ team, bots, progress, onMention, onKeep, busy }: Tea
     if (step.temporary) temporary.set(step.temporary.name, step.temporary);
   }
 
-  useEffect(() => {
-    if (phase === "waiting" || phase === "done") setExpanded(true);
-  }, [phase]);
-
   return (
     <section className="team-panel" aria-label="团队协作">
-      <button className="team-disclosure" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-        <ChevronDownIcon size={14} />
+      <div className="team-disclosure">
         <AvatarStack members={members} />
         <strong>{members.length} 位成员</strong>
         <span>{modes[team.mode]}</span>
-      </button>
+      </div>
       {progress && phase !== "stopped" && phase !== "done" && <span role="status">
           {phases[progress.phase]}
           {phase === "working" && ` ${Math.min(progress.index + (progress.running?.length || 1), progress.steps.length)}/${progress.steps.length}`}
       </span>}
-      {expanded && <>
+      <div className="team-roles">
+        {members.map(bot => {
+          const label = (bot.id === team.coordinatorId ? "协调 · " : "") + bot.name;
+          return team.mode === "free" ? (
+            <button key={bot.id} type="button" disabled={busy} title={`在输入框中提及 ${bot.name}`}
+              onClick={() => onMention(bot.name)}><BotAvatar name={bot.name} emoji={bot.emoji} className="team-avatar" />{bot.id === team.coordinatorId && "协调 · "}@{bot.name}</button>
+          ) : <span key={bot.id} title={bot.instructions}><BotAvatar name={bot.name} emoji={bot.emoji} className="team-avatar" />{label}</span>;
+        })}
+        {team.mode !== "free" && team.allowTemporary && <small>允许临时成员</small>}
+      </div>
+      {phase === "done" && temporary.size > 0 && (
         <div className="team-roles">
-          {members.map(bot => {
-            const label = (bot.id === team.coordinatorId ? "协调 · " : "") + bot.name;
-            return team.mode === "free" ? (
-              <button key={bot.id} type="button" disabled={busy} title={`在输入框中提及 ${bot.name}`}
-                onClick={() => onMention(bot.name)}><BotAvatar name={bot.name} emoji={bot.emoji} className="team-avatar" />{bot.id === team.coordinatorId && "协调 · "}@{bot.name}</button>
-            ) : <span key={bot.id} title={bot.instructions}><BotAvatar name={bot.name} emoji={bot.emoji} className="team-avatar" />{label}</span>;
-          })}
-          {team.mode !== "free" && team.allowTemporary && <small>允许临时成员</small>}
+          {Array.from(temporary.values()).map(bot =>
+            bots.some(item => item.id === bot.id || item.name === bot.name)
+              ? <span key={bot.name}>{bot.name} 已在助手列表</span>
+              : <button key={bot.name} type="button" disabled={busy} onClick={() => onKeep(bot)}>保留 {bot.name}</button>
+          )}
         </div>
-        {phase === "done" && temporary.size > 0 && (
-          <div className="team-roles">
-            {Array.from(temporary.values()).map(bot =>
-              bots.some(item => item.id === bot.id || item.name === bot.name)
-                ? <span key={bot.name}>{bot.name} 已在助手列表</span>
-                : <button key={bot.name} type="button" disabled={busy} onClick={() => onKeep(bot)}>保留 {bot.name}</button>
-            )}
-          </div>
-        )}
-      </>}
+      )}
     </section>
   );
 }

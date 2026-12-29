@@ -1,5 +1,6 @@
 import { avatarGlyph, avatarStyle } from "../utils/botAvatar";
 import { FileTypeIcon } from "./FileTypeIcon";
+import { SparkleIcon } from "./Icons";
 import "./transcript.css";
 import { memo, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
@@ -33,10 +34,25 @@ type TranscriptMessageProps = {
   emoji?: string;
   onEdit?: (message: TranscriptItem) => void;
   onRetry?: () => void;
+  onFork?: (index: number) => void;
+  /** Shown on the latest failed turn to switch to a backup/other model and retry. */
+  onSwitchModelRetry?: () => void;
+  switchModelLabel?: string;
+  /** Opens the record of the run this error ended. */
+  onShowDetails?: () => void;
   onOpenFile?: (ref: FileReference) => void;
 };
 
 export const COLLAPSE_THRESHOLD = 500;
+
+export function AssistantHeading({ author, meta }: { author?: string; meta?: TranscriptItem["meta"] }) {
+  return <div className="reply-author default-assistant">
+    <SparkleIcon size={16} aria-hidden="true" />
+    {author || "助手"}
+    {meta?.effort && <em className="reply-meta-effort">· {meta.effort}</em>}
+    {meta?.profile && <kbd className="reply-meta-profile">{meta.profile}</kbd>}
+  </div>;
+}
 
 function FoldableBody({ text, open, children }: { text: string; open: boolean; children: ReactNode }) {
   const [manual, setManual] = useState<boolean>();
@@ -51,18 +67,56 @@ function FoldableBody({ text, open, children }: { text: string; open: boolean; c
   );
 }
 
-function ErrorDetails({ text }: { text: string }) {
+function ErrorDetails({
+  text,
+  onRetry,
+  onSwitchModelRetry,
+  switchModelLabel,
+  onShowDetails
+}: {
+  text: string;
+  onRetry?: () => void;
+  onSwitchModelRetry?: () => void;
+  switchModelLabel?: string;
+  onShowDetails?: () => void;
+}) {
   const [expanded, setExpanded] = useState(false);
   const { title, advice } = useMemo(() => describeRunError(text), [text]);
 
   return (
     <>
-      <strong>{title}</strong>
-      <span>{advice}</span>
-      {text.includes(IMAGE_HINT) && <span>{IMAGE_HINT}</span>}
-      <button type="button" className="error-raw-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-        {expanded ? "收起原始信息" : "查看原始信息"}
-      </button>
+      <div className="error-card-head">
+        <svg className="error-card-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="6.5" />
+          <path d="M8 4.8v3.7M8 11.2h.01" />
+        </svg>
+        <strong>{title}</strong>
+      </div>
+      <span className="error-card-advice">{advice}</span>
+      {text.includes(IMAGE_HINT) && <span className="error-card-advice">{IMAGE_HINT}</span>}
+      {(onRetry || onSwitchModelRetry) && (
+        <div className="error-actions">
+          {onRetry && (
+            <button type="button" className="error-action-primary" onClick={onRetry} title="重新发送上一条请求">
+              <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 3v5h5M3 8a7 7 0 1 1 .6 5" />
+              </svg>
+              重试
+            </button>
+          )}
+          {onSwitchModelRetry && (
+            <button type="button" className="error-action-secondary" onClick={onSwitchModelRetry}>
+              {switchModelLabel || "换模型继续"}
+            </button>
+          )}
+        </div>
+      )}
+      <div className="error-links">
+        <button type="button" className="error-raw-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? "收起原始信息" : "查看原始信息"}
+        </button>
+        {onShowDetails && <button type="button" className="error-raw-toggle" onClick={onShowDetails}>运行详情</button>}
+      </div>
       {expanded && (
         <div className="error-raw-body">
           <pre>{text}</pre>
@@ -73,7 +127,7 @@ function ErrorDetails({ text }: { text: string }) {
   );
 }
 
-export const TranscriptMessage = memo(function TranscriptMessage({ index, message, collapsible, latest, continuation, stepLabel, emoji, onEdit, onRetry, onOpenFile }: TranscriptMessageProps) {
+export const TranscriptMessage = memo(function TranscriptMessage({ index, message, collapsible, latest, continuation, stepLabel, emoji, onEdit, onRetry, onFork, onSwitchModelRetry, switchModelLabel, onShowDetails, onOpenFile }: TranscriptMessageProps) {
   const className = getMessageClass(message, index);
   // Wide content (code, tables) breaks the bubble layout, so those messages stay full width.
   const wide = useMemo(
@@ -108,8 +162,13 @@ export const TranscriptMessage = memo(function TranscriptMessage({ index, messag
   if (message.tone === "error") {
     return (
       <div data-message-index={index} className={className}>
-        <ErrorDetails text={message.text} />
-        {onRetry && <div className="reply-actions"><RetryButton retry={onRetry} /></div>}
+        <ErrorDetails
+          text={message.text}
+          onRetry={onRetry}
+          onSwitchModelRetry={onSwitchModelRetry}
+          switchModelLabel={switchModelLabel}
+          onShowDetails={onShowDetails}
+        />
       </div>
     );
   }
@@ -124,6 +183,7 @@ export const TranscriptMessage = memo(function TranscriptMessage({ index, messag
   }
 
   const isApprovalNotice = isApprovalMessage(message.text);
+  const assistant = !collapsible && !message.botId && !message.subagent && className === "agent-line";
 
   if (isApprovalNotice) {
     return (
@@ -137,9 +197,11 @@ export const TranscriptMessage = memo(function TranscriptMessage({ index, messag
   return (
     <div data-message-index={index} className={className} data-continuation={continuation || undefined}
       data-member={collapsible && message.author && className === "agent-line" ? true : undefined}
-      data-wide={wide || undefined}
+      data-summary={stepLabel === "协调总结" || undefined}
+      data-wide={wide || stepLabel === "协调总结" || undefined}
       aria-label={continuation ? message.author : undefined}>
-      {!continuation && message.author && message.tone !== "subtle" && (
+      {!continuation && assistant && <AssistantHeading author={message.author} meta={message.meta} />}
+      {!continuation && !assistant && message.author && message.tone !== "subtle" && (
         <div className="reply-author">
           <span aria-hidden="true" style={avatarStyle(message.author)}>{avatarGlyph(message.author, emoji)}</span>
           {message.author}
@@ -153,6 +215,22 @@ export const TranscriptMessage = memo(function TranscriptMessage({ index, messag
         <div className="reply-actions">
           <CopyButton text={message.text} message="复制回复" />
           {onRetry && <RetryButton retry={onRetry} />}
+          {onFork && (
+            <button
+              type="button"
+              data-feedback="false"
+              aria-label="从这里分支"
+              title="从这条回复分出新对话"
+              onClick={() => onFork(index)}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="4.5" cy="3.5" r="1.8" />
+                <circle cx="11.5" cy="3.5" r="1.8" />
+                <circle cx="4.5" cy="12.5" r="1.8" />
+                <path d="M4.5 5.3v5.4M11.5 5.3c0 3-7 2.2-7 5.4" />
+              </svg>
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -228,7 +306,7 @@ function ContextReferenceChip({ path }: { path: string }) {
   );
 }
 
-function MarkdownContent({ text, onOpenFile }: { text: string; onOpenFile?: (ref: FileReference) => void }) {
+export function MarkdownContent({ text, onOpenFile }: { text: string; onOpenFile?: (ref: FileReference) => void }) {
   const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
 
   return (
@@ -329,22 +407,60 @@ function CollapsedToolOutput({ text }: { text: string }) {
   );
 }
 
+function snippetPreviewKind(lang?: string): "html" | "svg" | null {
+  const normalized = lang?.trim().toLowerCase();
+  if (normalized === "html" || normalized === "htm") return "html";
+  if (normalized === "svg") return "svg";
+  return null;
+}
+
 function Snippet({ text, output = false, lang, closed = true }: { text: string; output?: boolean; lang?: string; closed?: boolean }) {
   const [wrap, setWrap] = useState(false);
+  const [preview, setPreview] = useState(false);
+  useEffect(() => { setPreview(false); }, [lang]);
   const kind = output ? "tool-output" : "markdown-code";
+  const previewKind = !output && closed ? snippetPreviewKind(lang) : null;
   // A code fence still being streamed has no closing ``` yet; highlighting it risks flicker as tokens shift mid-stream.
-  const html = useMemo(() => closed ? highlightCode(text, lang) : undefined, [text, lang, closed]);
+  // The object itself is kept: React rewrites innerHTML, and drops any text selection, whenever it changes.
+  const html = useMemo(() => {
+    const highlighted = closed ? highlightCode(text, lang) : undefined;
+    return highlighted ? { __html: highlighted } : undefined;
+  }, [text, lang, closed]);
 
   return (
     <div className="snippet" data-wrap={wrap}>
       <div className="snippet-controls">
         <span>{output ? "输出" : lang ?? "代码"} · {text.split("\n").length} 行</span>
-        <button type="button" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>自动换行</button>
+        {previewKind && (
+          <button type="button" aria-pressed={preview} onClick={() => setPreview(v => !v)}>
+            {preview ? "源码" : "预览"}
+          </button>
+        )}
+        {!preview && <button type="button" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>自动换行</button>}
         <CopyButton text={text} />
       </div>
-      <pre className={kind}>{html
-        ? <code className={kind + "-body"} dangerouslySetInnerHTML={{ __html: html }} />
-        : <code className={kind + "-body"}>{text}</code>}</pre>
+      {preview && previewKind === "html" ? (
+        <div className="snippet-preview-html">
+          <iframe
+            className="snippet-preview-iframe"
+            title="HTML 代码块预览"
+            sandbox="allow-scripts"
+            src={`data:text/html;charset=utf-8,${encodeURIComponent(text)}`}
+          />
+        </div>
+      ) : preview && previewKind === "svg" ? (
+        <div className="snippet-preview-svg-stage">
+          <img
+            className="snippet-preview-svg"
+            alt="SVG 代码块预览"
+            src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`}
+          />
+        </div>
+      ) : (
+        <pre className={kind}>{html
+          ? <code className={kind + "-body"} dangerouslySetInnerHTML={html} />
+          : <code className={kind + "-body"}>{text}</code>}</pre>
+      )}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import type { AgentClient } from "../services/agentClient";
 import { BotSkillsField } from "./BotSkillsField";
 import { BotIdentityFields } from "./BotIdentityFields";
 import { BotPolicyFields } from "./BotPolicyFields";
+import "./botSettingsTab.css";
 
 export type SettingsProps = {
   bots:Bot[];

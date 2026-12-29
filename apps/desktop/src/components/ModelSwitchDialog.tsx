@@ -1,19 +1,25 @@
 import { ModelReliability } from "./ModelReliability";
-import { useState, useEffect } from "react";
+import { ProfileModels, ProfileModelsField } from "./ProfileModels";
+import { useState, useEffect, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AgentPicker, type Runtime } from "./AgentPicker";
-import type { RunSettings, RunSettingsUpdater } from "../types/app";
+import { AgentPicker, CodexAgentIcon } from "./AgentPicker";
+import { CheckIcon, ChevronDownIcon } from "./Icons";
+import type { ModelProfile, RunSettings, RunSettingsUpdater, Runtime } from "../types/app";
 import {
   profileLabel, draftFromProfile, editProfile,
+  profileModels,
+  selectModel,
   selectProfile,
   addProfile,
   type ProfileDraft
 } from "./settings/shared";
 
 type ModelSwitchDialogProps = {
+  anchorRect?: DOMRect | null;
   initialEditId?: string;
   runtime: Runtime;
   standalone: boolean;
+  team?: boolean;
   botModel?: string;
   codexModel?: string;
   codexDefault?: string;
@@ -23,6 +29,7 @@ type ModelSwitchDialogProps = {
   settings: RunSettings;
   disabled?: boolean;
   onChange: (updater: RunSettingsUpdater) => void;
+  onApplied?: () => void;
   onClose: () => void;
   onManage: () => void;
 };
@@ -35,26 +42,122 @@ const emptyNewProfile = {
   apiKey: ""
 };
 
+function profileHost(profile: Pick<ModelProfile, "baseUrl">) {
+  const url = profile.baseUrl.trim();
+  if (!url) return "SDK 默认端点";
+  try { return new URL(url).host || url; } catch { return url; }
+}
+
+/** Crisp vendor glyph matched by model ID or provider hint, inspired by Mira's model menu. */
+export function ModelVendorIcon({ modelId }: { modelId: string }) {
+  const id = modelId.toLowerCase();
+  if (id.includes("claude") || id.includes("anthropic")) {
+    return (
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M9.6 5.2 4.5 18.8h2.6l1.1-3.1h4.1l1.1 3.1h2.7L11 5.2H9.6Zm-.7 8.4 1.3-3.9 1.4 3.9H8.9ZM16.8 5.2l4.2 13.6h-2.6L14.2 5.2h2.6Z" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (id.includes("gpt") || id.includes("codex") || /^o[134](-|$)/.test(id)) {
+    return <CodexAgentIcon />;
+  }
+  if (id.includes("deepseek")) {
+    return (
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M4.5 14.2c1.4-4.2 5.4-6.7 9.8-5.9 2.4.4 4.3 1.9 5.2 4-1.4.4-2.5 1.3-3.1 2.6-2.1 2.6-6.2 3.4-9.5 1.9-1-.5-1.8-1.4-2.4-2.6Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
+        <circle cx="14.5" cy="11.2" r="1.2" fill="currentColor" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M12 3.5 19.2 7.7v8.6L12 20.5l-7.2-4.2V7.7L12 3.5Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+      <path d="M12 12v8.5M12 12l7.2-4.3M12 12 4.8 7.7" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function KeyGlyph() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8.5" cy="15.5" r="4.5" />
+      <path d="M11.8 12.2 19.5 4.5M16.5 7.5l2.5 2.5M14 10l2 2" />
+    </svg>
+  );
+}
+
+function SearchGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3.8-3.8" />
+    </svg>
+  );
+}
+
+function EditGlyph() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true">
+      <path d="m3 10 8-8 3 3-8 8-4 1zM9 4l3 3" />
+    </svg>
+  );
+}
+
+function computePopoverStyle(anchorRect?: DOMRect | null): CSSProperties | undefined {
+  if (!anchorRect || anchorRect.width <= 0 || anchorRect.height <= 0 || typeof window === "undefined") {
+    return undefined;
+  }
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const popoverWidth = Math.min(520, vw - 32);
+  const openAbove = anchorRect.top > vh * 0.42;
+  const vertical: CSSProperties = openAbove
+    ? { bottom: Math.max(16, Math.min(vh - 160, vh - anchorRect.top + 8)) }
+    : { top: Math.max(16, Math.min(vh - 200, anchorRect.bottom + 8)) };
+
+  // Align left-to-left when triggered from the composer's bottom-left bar (Mira style),
+  // and right-to-right when triggered from right-side controls (split pane).
+  if (anchorRect.left + anchorRect.width / 2 < vw * 0.55) {
+    const left = Math.max(16, Math.min(anchorRect.left, vw - popoverWidth - 16));
+    return { position: "fixed", left, ...vertical, margin: 0 };
+  }
+  const rawRight = Math.max(16, vw - anchorRect.right);
+  const maxRight = Math.max(16, vw - popoverWidth - 16);
+  return { position: "fixed", right: Math.min(rawRight, maxRight), ...vertical, margin: 0 };
+}
+
 export function ModelSwitchDialog(props: ModelSwitchDialogProps) {
-  const { settings, disabled = false, onChange, onClose, onManage, runtime } = props;
+  const { settings, disabled = false, onChange, onClose, onManage, runtime, anchorRect } = props;
   const [page, setPage] = useState(runtime);
+  const [search, setSearch] = useState("");
+  const [viewedProfileId, setViewedProfileId] = useState<string>(settings.activeModelProfileId);
+  const [providerMenuOpen, setProviderMenuOpen] = useState(false);
   const [model, setModel] = useState(props.codexModel || "");
   const [effort, setEffort] = useState(props.codexEffort || "");
   const [models, setModels] = useState<string[]>([]);
+
+  useEffect(() => {
+    setSearch("");
+    setProviderMenuOpen(false);
+  }, [page]);
+
   useEffect(() => {
     if (page !== "codex") return;
     void invoke<string[]>("codex_model_list").then(list => setModels(list || [])).catch(() => setModels([]));
   }, [page]);
+
   const sdk = page === "sdk";
+
   function apply() {
-    if (!sdk) props.onCodexChange(model.trim(), effort);
+    if (page === "codex") props.onCodexChange(model.trim(), effort);
     props.onRuntimeChange(page);
+    props.onApplied?.();
     onClose();
   }
+
   const initial = settings.modelProfiles.find(item => item.id === props.initialEditId);
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(!!initial);
   const [newProfile, setNewProfile] = useState<ProfileDraft>(() => initial ? draftFromProfile(initial) : emptyNewProfile);
-
   const [editing, setEditing] = useState(initial?.id);
 
   function handleSelect(profileId: string) {
@@ -62,8 +165,19 @@ export function ModelSwitchDialog(props: ModelSwitchDialogProps) {
     apply();
   }
 
+  function handleModel(profileId: string, picked: string) {
+    onChange((current) => selectModel(current, profileId, picked));
+    apply();
+  }
+
   function openAddDialog() {
     setNewProfile(emptyNewProfile);
+    setIsAddDialogOpen(true);
+  }
+
+  function openEditDialog(profile: ModelProfile) {
+    setEditing(profile.id);
+    setNewProfile(draftFromProfile(profile));
     setIsAddDialogOpen(true);
   }
 
@@ -77,13 +191,14 @@ export function ModelSwitchDialog(props: ModelSwitchDialogProps) {
     const draft: ProfileDraft = {
       name: newProfile.name.trim(),
       model: newProfile.model.trim(),
+      models: newProfile.models,
       fallbackModel: newProfile.fallbackModel,
       failoverId: newProfile.failoverId,
       baseUrl: newProfile.baseUrl.trim(),
       apiKey: newProfile.apiKey
     };
     if (editing) {
-      onChange(current=>selectProfile(editProfile(current,draft,editing),editing));
+      onChange(current => selectProfile(editProfile(current, draft, editing), editing));
     } else onChange((current) => addProfile(current, draft, `profile-${Date.now()}-${Math.random().toString(16).slice(2)}`));
     closeAddDialog();
     apply();
@@ -130,6 +245,7 @@ export function ModelSwitchDialog(props: ModelSwitchDialogProps) {
               onChange={(event) => setNewProfile((profile) => ({ ...profile, model: event.target.value }))}
             />
           </label>
+          <ProfileModelsField draft={newProfile} disabled={disabled} onChange={patch => setNewProfile(profile => ({ ...profile, ...patch }))} />
           <label className="add-profile-field">
             <span>API 地址</span>
             <input
@@ -149,7 +265,7 @@ export function ModelSwitchDialog(props: ModelSwitchDialogProps) {
             />
           </label>
           <ModelReliability draft={newProfile} profiles={settings.modelProfiles} disabled={disabled}
-            editing={editing} select={failoverId=>setNewProfile(current=>({...current,failoverId}))} />
+            editing={editing} select={failoverId => setNewProfile(current => ({ ...current, failoverId }))} />
         </div>
 
         <footer className="add-profile-actions">
@@ -160,120 +276,297 @@ export function ModelSwitchDialog(props: ModelSwitchDialogProps) {
     </div>
   );
 
-  const effortLevels = ["", "low", "medium", "high", sdk ? "max" : "xhigh"];
-  const effortValue = sdk ? settings.effort : effort;
+  const codexEffortLevels = ["", "low", "medium", "high", "xhigh"];
+  const activeProfile = settings.modelProfiles.find(p => p.id === settings.activeModelProfileId) ?? settings.modelProfiles[0];
+  const viewedProfile = settings.modelProfiles.find(p => p.id === viewedProfileId) ?? activeProfile;
+  const viewedLabel = viewedProfile ? profileLabel(viewedProfile) : "默认配置";
+  const viewedHasCustomKey = !!(viewedProfile?.apiKey.trim() || viewedProfile?.baseUrl.trim());
+  const viewedMissingKey = !!viewedProfile && !!viewedProfile.baseUrl.trim() && !viewedProfile.apiKey.trim();
+  const viewedBackup = viewedProfile ? settings.modelProfiles.find(p => p.id === viewedProfile.failoverId) : undefined;
+  const hasMultipleProfiles = settings.modelProfiles.length > 1;
+  const activeProfileHasCustomKey = !!(activeProfile?.apiKey.trim() || activeProfile?.baseUrl.trim());
+  const otherProfiles = settings.modelProfiles.filter(p => p.id !== viewedProfile?.id);
+
+  const needle = search.trim().toLowerCase();
+  const crossProfileMatches = needle
+    ? otherProfiles.flatMap(profile => {
+        const label = profileLabel(profile);
+        const host = profileHost(profile);
+        const missingKey = !!profile.baseUrl.trim() && !profile.apiKey.trim();
+        if (missingKey) return [];
+        const headerHit = label.toLowerCase().includes(needle) || host.toLowerCase().includes(needle);
+        const matched = headerHit
+          ? profileModels(profile)
+          : profileModels(profile).filter(id => id.toLowerCase().includes(needle));
+        return matched.map(id => ({ profile, label, id }));
+      })
+    : [];
+  const viewedMatchCount = viewedProfile
+    ? profileModels(viewedProfile).filter(id => !needle || id.toLowerCase().includes(needle)).length
+    : 0;
+
+  const filteredCodexModels = needle ? models.filter(id => id.toLowerCase().includes(needle)) : models;
+
+  const popoverStyle = computePopoverStyle(anchorRect);
 
   return (
-    <div className="model-dialog-backdrop" role="presentation" onMouseDown={onClose}
-      onKeyDown={event => { if (event.key === "Escape") onClose(); }}>
+    <div className="model-dialog-backdrop msw-popover-backdrop" role="presentation" onMouseDown={onClose}
+      onKeyDown={event => {
+        if (event.key === "Escape") {
+          if (providerMenuOpen) { event.stopPropagation(); setProviderMenuOpen(false); return; }
+          onClose();
+        }
+      }}>
       <section
         role="dialog"
         aria-modal="true"
         aria-label="模型切换"
         className="model-switch-dialog msw"
+        style={popoverStyle}
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <header className="msw-header">
-          <div className="msw-title">
-            <strong>切换模型</strong>
-            <button type="button" className="msw-close" aria-label="关闭模型切换" onClick={onClose}>
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
-            </button>
+        <aside className="msw-sidebar">
+          <div className="msw-sidebar-heading">智能体</div>
+          <AgentPicker
+            value={page}
+            onChange={setPage}
+            standalone={props.standalone}
+            team={props.team}
+            disabled={disabled}
+            variant="sidebar"
+            sdkBadge={activeProfileHasCustomKey ? "API key" : "本机账号"}
+          />
+          <div className="msw-sidebar-footer">
+            <button type="button" className="msw-sidebar-link" onClick={onManage}>管理模型配置</button>
           </div>
-          <AgentPicker value={page} onChange={setPage} standalone={props.standalone} disabled={disabled} />
-        </header>
+        </aside>
 
-        <div className="msw-body">
-          {page !== runtime && <p className="msw-notice">确认切换后开始新上下文，之前的消息仍保留。</p>}
-          {sdk && props.botModel && <p className="msw-note">当前 Bot 指定模型 <code>{props.botModel}</code>，优先于配置中的模型 ID。</p>}
-
-          {sdk ? (
-            <div className="msw-list" role="list">
-              {settings.modelProfiles.map((profile) => {
-                const label = profileLabel(profile);
-                const isActive = profile.id === settings.activeModelProfileId && runtime === "sdk";
-                const backup=settings.modelProfiles.find(p=>p.id===profile.failoverId);
-                const missingKey = !!profile.baseUrl.trim() && !profile.apiKey.trim();
-                const host = (() => {
-                  const url = profile.baseUrl.trim();
-                  if (!url) return "SDK 默认端点";
-                  try { return new URL(url).host || url; } catch { return url; }
-                })();
-                return (
-                  <div role="listitem" className={`msw-row ${isActive ? "active" : ""}`} key={profile.id}>
-                    <button type="button" className="msw-pick" aria-pressed={isActive} aria-label={`启用 ${label}`}
-                      disabled={disabled} onClick={() => handleSelect(profile.id)}>
-                      <span className="msw-radio" aria-hidden="true" />
-                      <span className="msw-text">
-                        <strong>{label}</strong>
-                        <small><code>{profile.model.trim() || "SDK 默认模型"}</code><span title={profile.baseUrl.trim() || undefined}>{host}</span></small>
-                        {backup && <small>备用 · {backup.name || backup.model}</small>}
+        <div className="msw-main">
+          <header className="msw-account-header">
+            {sdk && viewedProfile ? (
+              <div className="msw-account-wrap">
+                <div className="msw-account-card" data-missing-key={viewedMissingKey || undefined} data-open={providerMenuOpen || undefined}>
+                  <button
+                    type="button"
+                    className="msw-account-main"
+                    aria-expanded={hasMultipleProfiles ? providerMenuOpen : undefined}
+                    aria-label={hasMultipleProfiles ? `切换接入配置，当前 ${viewedLabel}` : `启用 ${viewedLabel}`}
+                    disabled={disabled}
+                    onClick={() => {
+                      if (hasMultipleProfiles) setProviderMenuOpen(open => !open);
+                      else handleSelect(viewedProfile.id);
+                    }}
+                  >
+                    <span className="msw-account-icon" aria-hidden="true"><KeyGlyph /></span>
+                    <span className="msw-account-info">
+                      <strong>{viewedHasCustomKey ? `API key · ${viewedLabel}` : viewedLabel}</strong>
+                      <small>
+                        <span title={viewedProfile.baseUrl.trim() || undefined}>
+                          {viewedHasCustomKey ? `自有额度 · ${profileHost(viewedProfile)}` : "SDK 默认端点"}
+                        </span>
+                        {viewedBackup && <span>备用 · {viewedBackup.name || viewedBackup.model}</span>}
+                      </small>
+                    </span>
+                    {hasMultipleProfiles && (
+                      <span className={`msw-account-chevron ${providerMenuOpen ? "open" : ""}`} aria-hidden="true">
+                        <ChevronDownIcon size={13} />
                       </span>
-                      {missingKey ? <span className="msw-tag warning">未填 Key</span> : null}
-                    </button>
-                    <button type="button" className={missingKey ? "msw-edit text" : "msw-edit"} disabled={disabled}
-                      aria-label={missingKey ? `为 ${label} 填写密钥` : `编辑 ${label}`} title={missingKey ? "填写密钥" : "编辑配置"}
-                      onClick={() => {
-                        setEditing(profile.id);
-                        setNewProfile(draftFromProfile(profile));
-                        setIsAddDialogOpen(true);
-                      }}>
-                      {missingKey ? "填写密钥" : (
-                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true"><path d="m3 10 8-8 3 3-8 8-4 1zM9 4l3 3" /></svg>
-                      )}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="msw-codex">
-              <label className="msw-field">
-                <span>模型 ID</span>
-                <input value={model} placeholder="留空则沿用 CLI 配置，或从下方选择" spellCheck={false} onChange={e => setModel(e.target.value)} />
-              </label>
-              <div className="msw-list">
-                <button type="button" className="msw-pick standalone" aria-pressed={!model} onClick={() => setModel("")}>
-                  <span className="msw-radio" aria-hidden="true" />
-                  <span className="msw-text"><strong>沿用 CLI 配置</strong><small>{props.codexDefault || "自动选择"}</small></span>
-                </button>
-                {models.map(id => (
-                  <button type="button" key={id} className="msw-pick standalone" aria-pressed={model === id} onClick={() => setModel(id)}>
-                    <span className="msw-radio" aria-hidden="true" />
-                    <span className="msw-text"><code>{id}</code></span>
+                    )}
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    className={viewedMissingKey ? "msw-edit text" : "msw-edit msw-card-edit"}
+                    disabled={disabled}
+                    aria-label={viewedMissingKey ? `为 ${viewedLabel} 填写密钥` : `编辑 ${viewedLabel}`}
+                    title={viewedMissingKey ? "填写密钥" : "编辑配置"}
+                    onClick={() => openEditDialog(viewedProfile)}
+                  >
+                    {viewedMissingKey ? "填写密钥" : <EditGlyph />}
+                  </button>
+                </div>
+
+                {providerMenuOpen && hasMultipleProfiles && (
+                  <div className="msw-provider-menu" role="menu" aria-label="选择接入配置">
+                    {settings.modelProfiles.map(profile => {
+                      const label = profileLabel(profile);
+                      const picked = viewedProfile.id === profile.id;
+                      const isCurrent = profile.id === settings.activeModelProfileId && runtime === "sdk";
+                      return (
+                        <button
+                          type="button"
+                          key={profile.id}
+                          role="menuitemradio"
+                          aria-checked={picked}
+                          className={picked ? "active" : ""}
+                          onClick={() => { setViewedProfileId(profile.id); setProviderMenuOpen(false); }}
+                        >
+                          <span className="msw-provider-menu-info">
+                            <strong>{label}{isCurrent ? " · 当前" : ""}</strong>
+                            <small>{profileHost(profile)} · {profileModels(profile).length} 个模型</small>
+                          </span>
+                          {picked && <CheckIcon size={14} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="msw-account-card msw-account-static">
+                <span className="msw-account-icon" aria-hidden="true">
+                  <CodexAgentIcon />
+                </span>
+                <span className="msw-account-info">
+                  <strong>本机账号 · Codex CLI</strong>
+                  <small>使用 Codex CLI 登录凭证</small>
+                </span>
+              </div>
+            )}
+            <button type="button" className="msw-close" aria-label="关闭模型切换" onClick={onClose}>
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+            </button>
+          </header>
+
+          <div className="msw-search-wrap">
+            <label className="msw-search">
+              <SearchGlyph />
+              <input
+                type="search"
+                aria-label="搜索模型"
+                placeholder="搜索模型"
+                spellCheck={false}
+                autoComplete="off"
+                value={search}
+                onChange={event => setSearch(event.target.value)}
+              />
+            </label>
+          </div>
+
+          <div className="msw-body">
+            {page !== runtime && <p className="msw-notice">确认切换后开始新上下文，之前的消息仍保留。</p>}
+            {sdk && props.botModel && <p className="msw-note">当前 Bot 指定模型 <code>{props.botModel}</code>，优先于配置中的模型 ID。</p>}
+
+            {sdk && viewedProfile ? (
+              <div className="msw-sdk-pane">
+                {viewedMissingKey ? (
+                  <div className="msw-missing-box">
+                    <small>{viewedLabel} 尚未填写 API Key</small>
+                    <button type="button" onClick={() => openEditDialog(viewedProfile)}>填写密钥</button>
+                  </div>
+                ) : (
+                  <ProfileModels
+                    key={viewedProfile.id}
+                    profile={viewedProfile}
+                    label={viewedLabel}
+                    disabled={disabled}
+                    variant="list"
+                    filter={search}
+                    renderIcon={id => <ModelVendorIcon modelId={id} />}
+                    onSelect={picked => handleModel(viewedProfile.id, picked)}
+                    onAdd={picked => handleModel(viewedProfile.id, picked)}
+                  />
+                )}
+
+                {crossProfileMatches.length > 0 && (
+                  <div className="msw-cross-matches">
+                    <div className="msw-section-label">其他接入匹配</div>
+                    <div className="profile-models-rows">
+                      {crossProfileMatches.map(({ profile, label, id }) => (
+                        <span className="profile-model-row" key={`${profile.id}:${id}`}>
+                          <button type="button" disabled={disabled} title={`${label} · ${id}`} onClick={() => handleModel(profile.id, id)}>
+                            <span className="profile-model-glyph" aria-hidden="true"><ModelVendorIcon modelId={id} /></span>
+                            <span className="profile-model-name">{id}</span>
+                            <span className="msw-match-source" aria-hidden="true">{label}</span>
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {needle && viewedMatchCount === 0 && crossProfileMatches.length === 0 && (
+                  <p className="msw-empty">没有匹配 “{search.trim()}” 的模型</p>
+                )}
+              </div>
+            ) : (
+              <div className="msw-codex">
+                <div className="msw-list">
+                  {(!needle || "沿用 cli 配置".includes(needle) || (props.codexDefault || "").toLowerCase().includes(needle)) && (
+                    <button type="button" className="msw-pick standalone" aria-pressed={!model} onClick={() => setModel("")}>
+                      <span className="msw-vendor" aria-hidden="true"><CodexAgentIcon /></span>
+                      <span className="msw-text"><strong>沿用 CLI 配置</strong><small>{props.codexDefault || "自动选择"}</small></span>
+                      {!model && <span className="msw-check" aria-hidden="true"><CheckIcon size={14} /></span>}
+                    </button>
+                  )}
+                  {filteredCodexModels.map(id => (
+                    <button type="button" key={id} className="msw-pick standalone" aria-pressed={model === id} onClick={() => setModel(id)}>
+                      <span className="msw-vendor" aria-hidden="true"><ModelVendorIcon modelId={id} /></span>
+                      <span className="msw-text"><code>{id}</code></span>
+                      {model === id && <span className="msw-check" aria-hidden="true"><CheckIcon size={14} /></span>}
+                    </button>
+                  ))}
+                  {needle && filteredCodexModels.length === 0 && (
+                    <p className="msw-empty">没有匹配 “{search.trim()}” 的 Codex 模型</p>
+                  )}
+                </div>
+                <label className="msw-field">
+                  <span>手动指定模型 ID</span>
+                  <input value={model} placeholder="留空则沿用 CLI 配置，或输入自定义模型 ID" spellCheck={false} onChange={e => setModel(e.target.value)} />
+                </label>
+              </div>
+            )}
+          </div>
+
+          {!sdk && (
+            <div className="msw-effort">
+              <span id="msw-effort-label">推理强度</span>
+              <div role="group" aria-labelledby="msw-effort-label">
+                {codexEffortLevels.map((level, i) =>
+                  <button type="button" key={level} disabled={disabled} aria-pressed={effort === level}
+                    title={level || "使用模型默认值"}
+                    onClick={() => setEffort(level)}>
+                    {["默认", "低", "中", "高", "最高"][i]} <small>{level}</small>
+                  </button>)}
               </div>
             </div>
           )}
 
-          <div className="msw-effort">
-            <span id="msw-effort-label">推理强度</span>
-            <div role="group" aria-labelledby="msw-effort-label">
-              {effortLevels.map((level, i) =>
-                <button type="button" key={level} disabled={disabled} aria-pressed={effortValue === level}
-                  title={level || "使用模型默认值"}
-                  onClick={() => sdk ? onChange(current => ({ ...current, effort: level })) : setEffort(level)}>
-                  {["默认", "低", "中", "高", "最高"][i]} <small>{level}</small>
-                </button>)}
-            </div>
-          </div>
+          {!sdk ? (
+            <footer className="msw-footer">
+              <small>点击确认后切换到 Codex CLI</small>
+              <button type="button" className="primary" disabled={disabled} onClick={apply}>确认使用 Codex CLI</button>
+            </footer>
+          ) : (
+            <footer className="msw-footer msw-footer-minimal">
+              {otherProfiles.length > 0 ? (
+                <div className="msw-quick-profiles" role="group" aria-label="快捷切换接入">
+                  {otherProfiles.map(profile => {
+                    const label = profileLabel(profile);
+                    return (
+                      <button
+                        type="button"
+                        key={profile.id}
+                        className="msw-quick-profile"
+                        aria-label={`启用 ${label}`}
+                        title={`切换到 ${label} (${profile.model.trim() || "默认模型"})`}
+                        disabled={disabled}
+                        onClick={() => handleSelect(profile.id)}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <span className="msw-footer-spacer" />
+              )}
+              <button type="button" className="msw-add-ghost" disabled={disabled} onClick={openAddDialog}>
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
+                新增模型配置
+              </button>
+            </footer>
+          )}
         </div>
-
-        {!sdk ? (
-          <footer className="msw-footer">
-            <small>使用 Codex CLI 登录凭证</small>
-            <button type="button" className="primary" disabled={disabled} onClick={apply}>确认使用 Codex CLI</button>
-          </footer>
-        ) : (
-          <footer className="msw-footer">
-            <button type="button" className="link" onClick={onManage}>管理模型配置</button>
-            <button type="button" disabled={disabled} onClick={openAddDialog}>
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
-              新增模型配置
-            </button>
-          </footer>
-        )}
       </section>
     </div>
   );

@@ -109,7 +109,8 @@ function ActivityTrigger({open,onToggle,needs,...props}:ActivityProps & {open:bo
   return (
     <button className="activity-trigger" type="button" title="子任务与进程"
       aria-expanded={open} aria-label="子任务与进程" onClick={onToggle}>
-      <TasksIcon size={16}/><span>{state.status==="idle" ? "子任务" : getStatusLabel(state.status)}</span>
+      <TasksIcon size={16}/><span className="activity-label">子任务与进程</span>
+      <span className="activity-status">{state.status==="idle" ? "子任务" : getStatusLabel(state.status)}</span>
       {total>0 ? <b>{count}/{total}</b> : active.length>0 && <b>{active.length}</b>}
       {!!needs && <i className="activity-needs" role="img" aria-label={needs+" 个需要你"} title={needs+" 个需要你"}/>}
       <ChevronDownIcon size={12}/>

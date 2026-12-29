@@ -1,9 +1,10 @@
+import { appearanceThemes } from "./appearanceThemes";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const css = readFileSync("src/styles.css", "utf8");
 const sidebarCss = readFileSync("src/components/sidebar.css", "utf8");
-const THEMES = ["forest", "mint", "honey", "parchment", "gray", "ocean", "lavender", "sakura", "bean", "cream"];
+const THEMES = Object.keys(appearanceThemes);
 
 function variables(selector: string): Record<string, string> {
   const escaped = selector.replace(/[.[\]()]/g, "\\$&");
@@ -42,10 +43,10 @@ describe("surfaces are visibly layered", () => {
     expect(contrast(v["border-color"]!, v["surface-bg"]!), "border vs card").toBeGreaterThanOrEqual(1.4);
   });
 
-  it.each(THEMES)("%s: following the system matches the dark surfaces", name => {
-    const pick = (v: Record<string, string>) =>
-      ["app-bg", "panel-bg", "surface-bg", "surface-muted", "surface-hover", "border-color", "border-strong"].map(k => v[k]);
-    expect(pick(variables(theme(name, "system")))).toEqual(pick(variables(theme(name, "dark"))));
+  it.each(THEMES)("%s: previews share the actual light and dark palettes", name => {
+    const sample = `.theme-preview[data-theme="${name}"]`;
+    expect(css).toContain(`${sample},\n${theme(name)} {`);
+    expect(css).toContain(`.codex-window[data-color-mode="dark"] ${sample},\n${theme(name, "dark")} {`);
   });
 
   it.each([".codex-window", ...THEMES.flatMap(name => [theme(name), theme(name, "dark")])])("%s: primary button text stays readable", selector => {
@@ -57,10 +58,11 @@ describe("surfaces are visibly layered", () => {
     expect(css).toMatch(/\n\.sidebar \{[^}]*background: var\(--panel-bg\);/);
   });
 
-  it("draws 新建对话 as a bordered button", () => {
+  it("keeps the new conversation action quiet until hovered", () => {
     const rule = sidebarCss.match(/\.sidebar \.sidebar-new-chat \{([^}]*)\}/)![1]!;
-    expect(rule).toMatch(/border: 1px solid/);
-    expect(rule).toMatch(/box-shadow:/);
+    expect(rule).toContain("background: transparent");
+    expect(rule).not.toMatch(/border: 1px solid|box-shadow: var/);
+    expect(sidebarCss).toMatch(/\.sidebar-new-chat:hover\s*\{[^}]*var\(--sidebar-hover\)/);
   });
 });
 

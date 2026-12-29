@@ -46,6 +46,83 @@
 .file-preview-header button:hover { background: var(--surface-hover); }
 .file-preview-header .file-preview-close { border-color: transparent; display: flex; }
 
+.file-preview-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border-color);
+  gap: 2px;
+  flex: none;
+}
+
+.file-preview-mode-toggle button {
+  border: 0;
+  border-radius: 5px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: var(--fw-500);
+  color: var(--text-secondary);
+  background: transparent;
+}
+
+.file-preview-mode-toggle button[aria-pressed="true"] {
+  background: var(--surface-bg);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.file-preview-rich {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.file-preview-html-wrap {
+  display: flex;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.file-preview-iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #ffffff;
+}
+
+.file-preview-markdown {
+  padding: 18px 22px 28px;
+}
+
+.file-preview-markdown .markdown-message {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  line-height: 1.72;
+  color: var(--text-primary);
+}
+
+.file-preview-svg-stage {
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background-image:
+    linear-gradient(45deg, var(--surface-muted) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--surface-muted) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--surface-muted) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--surface-muted) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.file-preview-svg {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
 .file-preview-error {
   padding: 10px 14px;
   border-bottom: 1px solid var(--border-color);

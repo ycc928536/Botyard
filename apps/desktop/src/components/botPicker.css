@@ -316,7 +316,7 @@ dialog.bot-picker .bot-templates.grid button:hover {
 }
 
 /* ============================================================
- * Form Controls (Shared by Modal & SidePanel Bot Settings)
+ * Form Controls (Shared by Modal & right panel Bot Settings)
  * ============================================================ */
 
 .bot-picker :is(input:not([type="checkbox"]), textarea, select) {

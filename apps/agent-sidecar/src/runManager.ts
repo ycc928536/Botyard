@@ -42,6 +42,8 @@ export type RunManagerDependencies = {
   emit?: (envelope: SidecarEnvelope) => void | Promise<void>;
   verificationScripts?: VerificationScripts;
   attachmentsRoot?: string;
+  /** How long the model may stay silent before the run is stopped. */
+  stallTimeoutMs?: number;
 };
 
 export type ApprovalBuffer = {
@@ -76,11 +78,14 @@ type ActiveRun = {
   hasReceivedPartialText: boolean;
   startedWork?: boolean;
   emittedToolUseIds: Set<string>;
+  /** Tools that started and have not returned; they may legitimately be silent for long. */
+  activeToolUseIds: Set<string>;
   pendingToolInputs: Map<string, { json: string; name?: string }>;
   interruptCloseTimer?: ReturnType<typeof setTimeout>;
 };
 
 const INTERRUPT_CLOSE_GRACE_MS = 1_500;
+const STALL_TIMEOUT_MS = 10 * 60 * 1_000;
 
 export class RunManager {
   private readonly runs = new Map<string, ActiveRun>();
@@ -88,12 +93,14 @@ export class RunManager {
   private readonly emit: (envelope: SidecarEnvelope) => void | Promise<void>;
   private readonly attachmentsRoot?: string;
   private readonly verificationScripts: VerificationScripts;
+  private readonly stallTimeoutMs: number;
 
   constructor(dependencies: RunManagerDependencies = {}) {
     this.query = dependencies.query;
     this.emit = dependencies.emit ?? (() => undefined);
     this.verificationScripts = dependencies.verificationScripts ?? {};
     this.attachmentsRoot = dependencies.attachmentsRoot;
+    this.stallTimeoutMs = dependencies.stallTimeoutMs ?? STALL_TIMEOUT_MS;
   }
 
   hasRun(runId: string): boolean {
@@ -216,6 +223,7 @@ export class RunManager {
         pendingTurns: 1,
         hasReceivedPartialText: false,
         emittedToolUseIds: new Set(),
+        activeToolUseIds: new Set(),
         pendingToolInputs: new Map(),
       };
       activeRun = run;
@@ -380,7 +388,7 @@ export class RunManager {
 
   private async drain(run: ActiveRun): Promise<void> {
     try {
-      for await (const message of run.query) {
+      for await (const message of this.withStallTimeout(run)) {
         try {
           checkProviderAuth(run.request, message, !run.startedWork && !run.pendingToolInputs.size);
         } catch (error) {
@@ -402,6 +410,8 @@ export class RunManager {
           } else if ("sessionId" in event && event.sessionId) {
             run.sessionId = event.sessionId;
           }
+          if (event.type === "tool_start") run.activeToolUseIds.add(event.toolUseId);
+          if (event.type === "tool_stop") run.activeToolUseIds.delete(event.toolUseId);
           if (event.type === "text_delta" && !event.parentToolUseId) {
             run.hasReceivedPartialText = true;
           }
@@ -409,11 +419,42 @@ export class RunManager {
         }
         if (events.some(event => event.type === "result")) {
           run.emittedToolUseIds.clear();
+          run.activeToolUseIds.clear();
           run.pendingToolInputs.clear();
           run.hasReceivedPartialText = false;
           // A streaming query may wait for another input forever after the final turn.
           if (--run.pendingTurns === 0) {
             run.input.close();
+            if (!run.request.promptSuggestions) return;
+            // When promptSuggestions is enabled, Claude Agent SDK emits one `prompt_suggestion`
+            // message shortly after `result`. Drain briefly without blocking the UI turn.
+            const deadline = Date.now() + 6_000;
+            const iter = run.query[Symbol.asyncIterator]();
+            while (Date.now() < deadline) {
+              const remaining = Math.max(1, deadline - Date.now());
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              const next = await Promise.race([
+                iter.next().catch(() => ({ done: true as const, value: undefined })),
+                new Promise<{ done: true; value: undefined }>(resolve => {
+                  timer = setTimeout(() => resolve({ done: true, value: undefined }), remaining);
+                  (timer as { unref?: () => void }).unref?.();
+                }),
+              ]);
+              if (timer) clearTimeout(timer);
+              if (next.done) break;
+              const extra = mapSdkMessage(next.value, undefined, run.sessionId, {
+                emittedToolUseIds: run.emittedToolUseIds,
+                pendingToolInputs: run.pendingToolInputs,
+                suppressAssistantText: false,
+                forwardSubagentText: run.request.forwardSubagentText,
+              });
+              for (const ev of extra) {
+                if (ev.type === "sdk_message" && ev.messageType === "prompt_suggestion") {
+                  await this.emitEvent(run.id, ev);
+                  return;
+                }
+              }
+            }
             return;
           }
         }
@@ -433,6 +474,42 @@ export class RunManager {
         this.runs.delete(run.id);
       }
       run.scope.dispose();
+    }
+  }
+
+  /** Stops a run whose model went silent. Waiting for the user or for a running tool does not count. */
+  private async *withStallTimeout(run: ActiveRun): AsyncIterable<unknown> {
+    const iterator = run.query[Symbol.asyncIterator]();
+    let finished = false;
+    try {
+      while (true) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const stalled = new Promise<never>((_, reject) => {
+          const arm = () => {
+            timer = setTimeout(() => {
+              if (run.requestedApprovals.size || run.activeToolUseIds.size) return arm();
+              finished = true;
+              reject(new Error(`模型请求超时：${Math.max(1, Math.round(this.stallTimeoutMs / 60_000))} 分钟没有收到任何事件，已停止本次运行。可以重试，或检查网络和模型配置。`));
+              // Leaving the iterator alone would keep the CLI running in the background.
+              run.query.close?.();
+            }, this.stallTimeoutMs);
+          };
+          arm();
+        });
+        try {
+          const next = await Promise.race([iterator.next(), stalled]);
+          if (next.done) {
+            finished = true;
+            return;
+          }
+          yield next.value;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    } finally {
+      // As `for await` would: a consumer that stops early ends the query.
+      if (!finished) await iterator.return?.();
     }
   }
 

@@ -65,10 +65,47 @@ it("combines member step labels with their reply and groups the same author acro
   expect(screen.getAllByRole("button", { name: "复制回复" })).toHaveLength(3);
 });
 
+it("keeps a completed coordinator summary expanded while folding long member replies", () => {
+  const teamReply = [
+    { id: "member", text: "过程".repeat(300), author: "开发" },
+    { id: "label", text: "负责人 · 协调总结", author: "负责人", tone: "subtle" as const },
+    { id: "summary", text: "结论".repeat(300), author: "负责人" }
+  ];
+  render(<ConversationHistory messages={teamReply} running={false} collapsible />);
+  expect(screen.getByRole("button", { name: "收起" }).closest(".agent-line")).toHaveTextContent("协调总结");
+  expect(screen.getByRole("button", { name: /展开全文/ }).closest(".agent-line")).toHaveTextContent("开发");
+});
+
+it("shares the assistant heading across tools and starts a new heading for each turn", () => {
+  const { container } = render(<ConversationHistory running={false} messages={[
+    { id: "question", text: "检查项目", tone: "user" },
+    { id: "intro", text: "先检查文件" },
+    ...tools,
+    { id: "reply", text: "已检查" },
+    { id: "user", text: "继续", tone: "user" },
+    { id: "next", text: "继续检查" }
+  ]} />);
+  expect(container.querySelectorAll(".default-assistant")).toHaveLength(2);
+  expect(screen.getByText("已检查").closest(".agent-line")).toHaveAttribute("data-continuation");
+  expect(screen.getAllByRole("button", { name: "复制回复" })).toHaveLength(3);
+});
+
 it("preserves standalone system progress until a matching author replies", () => {
   const messages = [{ id: "1", text: "开发 · 1/2", tone: "subtle" as const }];
   render(<ConversationHistory messages={messages} running collapsible />);
   expect(screen.getByText("开发 · 1/2")).toBeVisible();
+});
+
+it("puts the recorded assistant name before leading tools without repeating it on the reply", () => {
+  const { container } = render(<ConversationHistory running={false} messages={[
+    { id: "prompt", text: "检查文件", tone: "user" },
+    ...tools,
+    { id: "reply", text: "已检查", author: "Claude Sonnet" }
+  ]} />);
+  const heading = screen.getByText("Claude Sonnet");
+  expect(heading).toHaveClass("default-assistant");
+  expect(heading.nextElementSibling).toBe(container.querySelector(".history-tools"));
+  expect(screen.getByText("已检查")).toBeVisible();
 });
 
 it("retries only the latest finished response or failure, never a previous turn", () => {
@@ -86,4 +123,34 @@ it("retries only the latest finished response or failure, never a previous turn"
   expect(screen.getByRole("button", { name: "重试" }).closest(".agent-line")).toHaveClass("error");
   view.rerender(<ConversationHistory messages={[...messages, { ...user, id: "u2" }]} running={false} onRetry={onRetry} />);
   expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+});
+
+it("shows aggregated inline diff line counts on collapsed tool groups", () => {
+  const toolMessages = [
+    { id: "t1", tone: "tool" as const, text: "", tool: { id: "1", name: "Edit", target: "a.ts", status: "done" as const, plus: 12, minus: 3 } },
+    { id: "t2", tone: "tool" as const, text: "", tool: { id: "2", name: "Write", target: "b.ts", status: "done" as const, plus: 40, minus: 0 } }
+  ];
+  render(<ConversationHistory messages={toolMessages} running={false} />);
+  expect(screen.getByText("+52")).toBeVisible();
+  expect(screen.getByText("-3")).toBeVisible();
+});
+
+it("passes switch-model recovery action only to the latest error card", () => {
+  const onRetry = vi.fn();
+  const onSwitchModelRetry = vi.fn();
+  render(
+    <ConversationHistory
+      running={false}
+      onRetry={onRetry}
+      onSwitchModelRetry={onSwitchModelRetry}
+      switchModelLabel="改用 Backup 继续"
+      messages={[
+        { id: "u1", tone: "user", text: "hi" },
+        { id: "e1", tone: "error", text: "HTTP 429" }
+      ]}
+    />
+  );
+  const switchBtn = screen.getByRole("button", { name: "改用 Backup 继续" });
+  fireEvent.click(switchBtn);
+  expect(onSwitchModelRetry).toHaveBeenCalledOnce();
 });

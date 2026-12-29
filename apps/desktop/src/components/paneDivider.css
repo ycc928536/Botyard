@@ -1,0 +1,19 @@
+.pane-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 4;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.pane-divider.left { right: -3px; }
+.pane-divider.right { left: -8px; width: 8px; }
+.pane-divider:is(:hover,:active,:focus-visible)::after {
+  content: "";
+  position: absolute;
+  inset: 14px 3px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-color);
+}
+.pane-divider.left::after { right: 2px; left: auto; width: 2px; }

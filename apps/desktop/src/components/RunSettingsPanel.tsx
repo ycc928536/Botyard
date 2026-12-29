@@ -21,20 +21,24 @@ import {
   duplicateProfile,
   deleteProfile,
   addProfile,
-  pages
+  selectModel,
+  removeModel,
+  pages, settingsFields
 } from "./settings/shared";
 import { ModelsSettings } from "./settings/ModelsSettings";
 import { AppearanceSettings } from "./settings/AppearanceSettings";
+import { GeneralSettings } from "./settings/GeneralSettings";
 import { RunSettingsView } from "./settings/RunSettingsView";
 import { McpSettingsView } from "./settings/McpSettingsView";
 import { ModelCombobox } from "./ModelCombobox";
+import { ProfileModelsField } from "./ProfileModels";
 import { fetchModelList } from "../services/modelList";
 import { formatMcpCommand, parseMcpCommandLine } from "../utils/mcp";
 
-import { ActivityIcon, GearIcon, SparkleIcon, XIcon } from "./Icons";
+import { SlidersIcon, ActivityIcon, GearIcon, SparkleIcon, XIcon } from "./Icons";
 import "./settings/settingsLayout.css";
 
-export const pageIcons = { models: SparkleIcon, appearance: PaletteIcon, run: ActivityIcon, mcp: PlugIcon,
+export const pageIcons = { general: SlidersIcon, models: SparkleIcon, appearance: PaletteIcon, run: ActivityIcon, mcp: PlugIcon,
   agents: BotIcon, team: UsersIcon, shortcuts: KeyboardIcon, tools: WrenchIcon,
   session: ClockIcon, budget: WalletIcon, skills: FileIcon, plugins: FolderIcon,
   debug: BugIcon, advanced: GearIcon };
@@ -53,9 +57,26 @@ type RunSettingsPanelProps = {
 export function RunSettingsPanel({ bots, client, cwd, settings, disabled = false, onClose, onChange }: RunSettingsPanelProps) {
   const [activePage, setActivePage] = useState<SettingsPage>("models");
   const [query, setQuery] = useState("");
-  const matches = pages.filter(page => query.toLowerCase().trim().split(/\s+/).every(word =>
-    [page.label, page.keywords, page.description, page.group, page.id].join(" ").toLowerCase().includes(word)
-  ));
+  const content = useRef<HTMLElement>(null);
+  const [target, setTarget] = useState<{ field: string }>();
+  const terms = query.trim().toLowerCase().split(/\s+/);
+  const matches = pages.flatMap(page => {
+    const metadata = [page.label, page.keywords, page.description, page.group, page.id].join(" ").toLowerCase();
+    const missing = terms.filter(term => !metadata.includes(term));
+    const field = missing.length ? settingsFields[page.id]?.find(name =>
+      missing.every(term => name.toLowerCase().includes(term))) : undefined;
+    return !missing.length || field ? [{ ...page, field }] : [];
+  });
+  useEffect(() => {
+    if (!target) return;
+    const field = content.current?.querySelector<HTMLElement>(`[aria-label="${target.field}"]`);
+    if (field) {
+      field.closest("details")?.setAttribute("open", "");
+      field.focus({ preventScroll: true });
+      field.scrollIntoView?.({ block: "center" });
+    }
+    setTarget(undefined);
+  }, [target]);
   const [dialog, setDialog] = useState<DialogState>(null);
   const [showKey, setShowKey] = useState(false);
   const [mcpDraft, setMcpDraft] = useState<McpDraft>(emptyMcpDraft);
@@ -74,7 +95,13 @@ export function RunSettingsPanel({ bots, client, cwd, settings, disabled = false
   }
 
   const openPage = (page: SettingsPage) => {
-    if (page !== activePage) leaveTeam(() => setActivePage(page));
+    const field = matches.find(item => item.id === page)?.field;
+    const open = () => {
+      setActivePage(page);
+      if (field) setTarget({ field });
+    };
+    if (page === activePage) open();
+    else leaveTeam(open);
   };
   const close = () => leaveTeam(() => onClose?.());
 
@@ -249,15 +276,17 @@ export function RunSettingsPanel({ bots, client, cwd, settings, disabled = false
       >
         <aside className="settings-center-nav">
           <header>
-            <span>Botyard</span>
-            <strong>设置中心</strong>
+            <strong>设置</strong>
           </header>
-          <label className="setting-search"><SearchIcon size={15} />
-            <input type="search" aria-label="搜索设置" placeholder="搜索设置…" value={query}
+          <label className="setting-search"><SearchIcon size={14} />
+            <input type="search" aria-label="搜索设置" placeholder="搜索设置项…" value={query}
               onChange={event => setQuery(event.target.value)}
               onKeyDown={event => {
                 if (event.nativeEvent.isComposing) return;
-                if (event.key === "Enter" && matches[0]) openPage(matches[0].id);
+                if (event.key === "Enter" && matches[0]) {
+                  event.preventDefault();
+                  openPage(matches[0].id);
+                }
                 if (event.key === "Escape") { event.stopPropagation(); setQuery(""); }
               }} />
           </label>
@@ -279,7 +308,7 @@ export function RunSettingsPanel({ bots, client, cwd, settings, disabled = false
                 >
                   <PageIcon size={16} aria-hidden="true" />
                   <strong>{page.label}</strong>
-
+                  {page.field && <small>{page.field}</small>}
                 </button>
                 </Fragment>
               );
@@ -287,11 +316,11 @@ export function RunSettingsPanel({ bots, client, cwd, settings, disabled = false
           </nav>
         </aside>
 
-        <main key={activePage} className="settings-center-content">
+        <main key={activePage} ref={content} className="settings-center-content">
           <header className="settings-header">
             <div>
-              <span>{pages.find((page) => page.id === activePage)?.description}</span>
               <h2>{pages.find((page) => page.id === activePage)?.label}</h2>
+              <span>{pages.find((page) => page.id === activePage)?.description}</span>
             </div>
             {onClose ? (
               <button type="button" aria-label="关闭运行设置" onClick={close}><XIcon size={16} /></button>
@@ -303,18 +332,36 @@ export function RunSettingsPanel({ bots, client, cwd, settings, disabled = false
               disabled={disabled}
               settings={settings}
               onAdd={openAddDialog}
+              onQuickAdd={({ name, baseUrl, apiKey, model, models }) => {
+                const newId = `profile-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+                onChange(current => addProfile(current, {
+                  ...emptyDraft,
+                  name,
+                  baseUrl,
+                  apiKey,
+                  model,
+                  models
+                }, newId));
+              }}
               onDelete={removeProfile}
               onDuplicate={copyProfile}
               onEdit={openEditDialog}
               onSelect={(id) => onChange((current) => selectProfile(current, id))}
+              onSelectModel={(id, model) => onChange((current) => selectModel(current, id, model))}
+              onRemoveModel={(id, model) => onChange((current) => removeModel(current, id, model))}
             />
           ) : null}
 
           {activePage === "appearance" ? (
-            <AppearanceSettings settings={settings} onChange={updateAppearance} />
+            <AppearanceSettings
+              settings={settings}
+              onChange={updateAppearance}
+              searchField={matches.find(page => page.id === "appearance")?.field}
+            />
           ) : null}
 
           {activePage === "agents" && <AgentsSettings settings={settings} onModels={() => { setQuery(""); openPage("models"); }} />}
+          {activePage === "general" && <GeneralSettings />}
           {activePage === "shortcuts" && <ShortcutSettings />}
           {activePage === "skills" && <SkillsSettings bots={bots} client={client} cwd={cwd} settings={settings} disabled={disabled} onUpdate={updateRunField} />}
           {activePage === "team" && <TeamSettings bots={bots} onDirtyChange={setTeamDirty} />}
@@ -415,6 +462,8 @@ export function RunSettingsPanel({ bots, client, cwd, settings, disabled = false
                   action={{ label: "获取模型列表", busy: modelFetch.busy, disabled, onClick: () => void loadModels() }}
                   hint={modelFetch.message ?? "填好地址和 Key 后可获取列表"}
                 />
+                <ProfileModelsField draft={dialog.draft} disabled={disabled}
+                  onChange={patch => setDialog(current => current ? { ...current, draft: { ...current.draft, ...patch } } : current)} />
                 <ModelCombobox
                   label="备用模型"
                   ariaLabel={dialog.mode === "add" ? "新备用模型" : "编辑备用模型"}

@@ -36,7 +36,9 @@ describe("team execution", () => {
     send("@开发工程师 第一段独立内容");
     await waitFor(() => expect(requests).toHaveLength(1));
     fireEvent.change(screen.getByLabelText("任务输入"), { target: { value: "草稿一" } });
-    fireEvent.click(screen.getByRole("button", { name: /为协作群聊新开会话/ }));
+    const sidebar = screen.getByRole("complementary", { name: "会话侧栏" });
+    fireEvent.contextMenu(within(sidebar).getByText("协作群聊"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "新开会话" }));
     expect(screen.getByLabelText("任务输入")).toHaveValue("");
     expect(screen.getByLabelText("对话内容")).not.toHaveTextContent("第一段独立内容");
     expect(document.querySelectorAll(".bot-row-item")).toHaveLength(1);
@@ -51,7 +53,7 @@ describe("team execution", () => {
 
   it.each(["auto","confirm","reject","free"])("routes %s through the real task queue", async mode => {
     const requests = await setup(mode === "reject" ? "confirm" : mode);
-    await screen.findByRole("region", { name: "团队协作" });
+    await screen.findByLabelText("任务输入");
     fireEvent.change(screen.getByLabelText("任务输入"), {target:{value: "@开发工程师 检查实现"}});
     fireEvent.click(screen.getByLabelText("发送消息"));
     if (mode === "confirm" || mode === "reject") {
@@ -71,6 +73,32 @@ describe("team execution", () => {
       expect(requests[0].tools).toEqual([]);
       expect(requests[2].prompt).toContain("执行结果2");
     }
+  });
+
+  it("keeps the pending plan's 确认并执行 button visible and clickable while the right panel is closed", async () => {
+    await setup("confirm");
+    await screen.findByLabelText("任务输入");
+    fireEvent.change(screen.getByLabelText("任务输入"), {target:{value: "@开发工程师 检查实现"}});
+    fireEvent.click(screen.getByLabelText("发送消息"));
+    expect(screen.queryByRole("complementary", { name: "右侧面板" })).toBeNull();
+    const confirm = await screen.findByRole("button", { name: "确认并执行" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    expect(screen.queryByRole("complementary", { name: "右侧面板" })).toBeNull();
+  });
+
+  it("shows 确认并执行 again after jumping back from the pending-plan entry on the tasks page", async () => {
+    await setup("confirm");
+    await screen.findByLabelText("任务输入");
+    fireEvent.change(screen.getByLabelText("任务输入"), {target:{value: "@开发工程师 检查实现"}});
+    fireEvent.click(screen.getByLabelText("发送消息"));
+    await screen.findByRole("button", { name: "确认并执行" });
+    fireEvent.click(screen.getByRole("button", { name: "任务" }));
+    const tasksPage = await screen.findByLabelText("任务页");
+    const pending = within(tasksPage).getByText("待确认分工");
+    fireEvent.click(pending.closest("button")!);
+    expect(screen.queryByLabelText("任务页")).toBeNull();
+    const confirm = await screen.findByRole("button", { name: "确认并执行" });
+    await waitFor(() => expect(confirm).toBeEnabled());
   });
 });
 

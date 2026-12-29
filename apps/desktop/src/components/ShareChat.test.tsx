@@ -18,7 +18,8 @@ it("shares only selected messages and keeps selection on save cancellation", asy
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   HTMLDialogElement.prototype.close = function () { this.open = false; };
   vi.mocked(invoke).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-  render(<ShareChat messages={items} />);
+  const onDismiss = vi.fn();
+  render(<ShareChat messages={items} onDismiss={onDismiss} />);
   fireEvent.click(screen.getByTitle("分享聊天记录"));
   fireEvent.click(screen.getByText("选择消息（2/2）"));
   fireEvent.click(screen.getByText("取消全选"));
@@ -27,11 +28,13 @@ it("shares only selected messages and keeps selection on save cancellation", asy
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "Markdown" } });
   fireEvent.click(screen.getByText("导出"));
   await screen.findByText("导出");
+  expect(onDismiss).not.toHaveBeenCalled();
   // Raw bytes, not a JSON number array: a long PDF would otherwise quadruple on the way over.
   expect(invoke).toHaveBeenCalledWith("save_chat_export",
     new TextEncoder().encode("# 聊天记录\n\n## 我\n\n你好\n"), { headers: { "x-ext": "md" } });
   fireEvent.click(screen.getByText("导出"));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(onDismiss).toHaveBeenCalledOnce();
 });
 
 it("omits internal data and escapes HTML", () => {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { confirmAction } from "../utils/confirm";
+import { isTauriRuntime } from "../utils/botStore";
 import { ChevronDownIcon, ChevronRightIcon, FileIcon, FolderIcon, SaveIcon, XIcon } from "./Icons";
 
 interface FileNode {
@@ -11,11 +12,12 @@ interface FileNode {
 
 interface FileEditorPanelProps {
   cwd: string;
-  onClose: () => void;
+  onClose?: () => void;
   onDirtyChange(dirty: boolean): void;
 }
 
 export function FileEditorPanel({ cwd, onClose, onDirtyChange }: FileEditorPanelProps) {
+  const [treeOpen, setTreeOpen] = useState(false);
   const [tree, setTree] = useState<FileNode[]>([]);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set([""]));
   const [currentFile, setCurrentFile] = useState<string | null>(null);
@@ -38,7 +40,9 @@ export function FileEditorPanel({ cwd, onClose, onDirtyChange }: FileEditorPanel
 
   const loadRoot = useCallback(() => {
     setTreeError(null);
-    loadDir("").then(setTree, (err: unknown) => setTreeError(String(err)));
+    loadDir("").then(setTree, (err: unknown) => setTreeError(err instanceof TypeError && !isTauriRuntime()
+      ? "请在 Botyard 桌面端浏览项目文件。"
+      : String(err)));
   }, [loadDir]);
 
   useEffect(loadRoot, [loadRoot]);
@@ -65,6 +69,7 @@ export function FileEditorPanel({ cwd, onClose, onDirtyChange }: FileEditorPanel
       const content = await invoke<string>("read_file", { cwd, path: filePath });
       if (request !== openRequest.current) return;
       shown.current = request;
+      setTreeOpen(false);
       setCurrentFile(filePath);
       setFileContent(content);
       setOriginalContent(content);
@@ -103,14 +108,14 @@ export function FileEditorPanel({ cwd, onClose, onDirtyChange }: FileEditorPanel
 
   return (
     <div className="file-editor-panel" onKeyDown={handleShortcut}>
-      <div className="file-editor-header">
+      {onClose && <div className="file-editor-header">
         <span className="file-editor-title">文件编辑器</span>
         <button type="button" className="file-editor-close" onClick={onClose} title="关闭文件编辑器" aria-label="关闭文件编辑器">
           <XIcon size={16} />
         </button>
-      </div>
+      </div>}
 
-      <div className="file-editor-body">
+      <div className="file-editor-body" data-file={!!currentFile} data-tree={treeOpen}>
         <div className="file-tree" role="tree" aria-label="项目文件" onKeyDown={moveInTree}>
           {treeError ? <TreeError message={treeError} onRetry={loadRoot} depth={0} /> : (
             <FileTree
@@ -130,6 +135,8 @@ export function FileEditorPanel({ cwd, onClose, onDirtyChange }: FileEditorPanel
           {currentFile ? (
             <>
               <div className="file-editor-toolbar">
+                <button type="button" className="file-tree-toggle" aria-label="切换文件树" aria-expanded={treeOpen}
+                  onClick={() => setTreeOpen(value => !value)}><FolderIcon size={16} /></button>
                 <span className="file-editor-path" title={currentFile}>{currentFile}</span>
                 {isDirty && <span className="file-editor-dirty">未保存</span>}
                 <button

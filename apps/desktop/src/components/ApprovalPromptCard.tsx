@@ -16,6 +16,8 @@ export function ApprovalPromptCard({
   stalled = false,
   error,
   onAllow,
+  onAllowSession,
+  allowSessionLabel,
   onDeny
 }: {
   message: string;
@@ -28,6 +30,8 @@ export function ApprovalPromptCard({
   stalled?: boolean;
   error?: string;
   onAllow: () => void;
+  onAllowSession?: () => void;
+  allowSessionLabel?: string;
   onDeny: () => void;
 }) {
   const title = toolName ? `Agent 想执行「${toolName}」` : "Agent 请求执行操作";
@@ -69,6 +73,17 @@ export function ApprovalPromptCard({
             </>
           )}
         </button>
+        {onAllowSession && (
+          <button
+            className="allow-session"
+            disabled={pending || stalled}
+            type="button"
+            title={allowSessionLabel ? `本会话后续「${allowSessionLabel}」将自动放行` : "本会话后续同类操作自动放行"}
+            onClick={onAllowSession}
+          >
+            本会话始终允许
+          </button>
+        )}
         <button
           className="allow"
           disabled={pending || stalled}

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createTaskQueue } from "./taskQueue";
+import { createTaskQueue, taskQueueKey } from "./taskQueue";
 
 describe("task queue", () => {
   it("runs queued tasks one at a time", async () => {
@@ -38,7 +38,7 @@ describe("task queue", () => {
     expect(run).not.toHaveBeenCalledWith("skipped");
   });
 
-  it("runs tasks for different keys concurrently while serializing the same key", async () => {
+  it("runs two threads in the same folder concurrently while serializing each thread", async () => {
     let releaseA1: () => void = () => undefined;
     let releaseB1: () => void = () => undefined;
     const a1Done = new Promise<void>((resolve) => { releaseA1 = resolve; });
@@ -47,7 +47,10 @@ describe("task queue", () => {
       if (id === "a:1") await a1Done;
       if (id === "b:1") await b1Done;
     });
-    const queue = createTaskQueue(run, (id) => id.split(":")[0]);
+    const queue = createTaskQueue(run, (id) => {
+      const task = { threadId: id.split(":")[0]!, cwd: "/repo/hds" };
+      return taskQueueKey(task, id);
+    });
 
     const a1 = queue.enqueue("a:1");
     const a2 = queue.enqueue("a:2");

@@ -75,6 +75,7 @@ export const initialRunState: RunState = {
 };
 
 export const defaultRunSettings: RunSettings = {
+  secretsUnavailable: false,
   activeModelProfileId: "profile-sonnet",
   modelProfiles: [
     {

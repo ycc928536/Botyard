@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { BotItem } from "@app/protocol";
 import { relativeTime } from "../utils/relativeTime";
 import { ChevronDownIcon } from "./Icons";
+import "./botItemsTab.css";
 
 export type BotItemsTabProps = {
   items: BotItem[];

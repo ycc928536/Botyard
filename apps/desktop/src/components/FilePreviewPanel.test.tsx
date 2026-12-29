@@ -47,4 +47,38 @@ describe("FilePreviewPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "在 IDEA 中打开" }));
     expect(invoke).toHaveBeenLastCalledWith("open_in_editor", expect.objectContaining({ path: "src/Dialect.java" }));
   });
+
+  it("renders live sandboxed HTML preview by default and switches cleanly to source view", async () => {
+    invoke.mockResolvedValue({ path: "demo/pomodoro.html", content: "<!doctype html><h1>Pomodoro</h1>" });
+    const onQuoteFile = vi.fn();
+    const { container } = render(
+      <FilePreviewPanel cwd="/repo" fileRef={{ path: "demo/pomodoro.html" }} onQuoteFile={onQuoteFile} />
+    );
+    await screen.findByText("pomodoro.html");
+    const iframe = container.querySelector("iframe.file-preview-iframe");
+    expect(iframe).not.toBeNull();
+    expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+    expect(iframe?.getAttribute("src")).toContain("data:text/html;charset=utf-8,");
+
+    fireEvent.click(screen.getByRole("button", { name: "源码" }));
+    expect(container.querySelector(".file-preview-code")).not.toBeNull();
+    expect(container.querySelector("iframe.file-preview-iframe")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "引用" }));
+    expect(onQuoteFile).toHaveBeenCalledWith("demo/pomodoro.html");
+  });
+
+  it("renders Markdown and SVG files in preview mode with safe tags", async () => {
+    invoke.mockResolvedValueOnce({ path: "docs/guide.md", content: "## Hello\n\n**World**" });
+    const { rerender, container } = render(<FilePreviewPanel cwd="/repo" fileRef={{ path: "docs/guide.md" }} />);
+    await screen.findByRole("heading", { name: "Hello" });
+    expect(screen.getByText("World").tagName).toBe("STRONG");
+
+    invoke.mockResolvedValueOnce({ path: "assets/logo.svg", content: "<svg xmlns='http://www.w3.org/2000/svg'><circle r='5'/></svg>" });
+    rerender(<FilePreviewPanel cwd="/repo" fileRef={{ path: "assets/logo.svg" }} />);
+    await screen.findByText("logo.svg");
+    const img = container.querySelector("img.file-preview-svg");
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute("src")).toContain("data:image/svg+xml;charset=utf-8,");
+  });
 });

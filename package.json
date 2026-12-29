@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "tauri dev",
     "build": "pnpm -r build && tauri build",
+    "fetch-node": "bash scripts/fetch-node.sh",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
     "sidecar:dev": "pnpm --filter @app/agent-sidecar dev"

@@ -44,6 +44,27 @@
   opacity: 0.5;
 }
 
+/* The 分工 tab's own "群聊" trigger: same look as the title-cluster one, with room from the panel around it. */
+.right-panel-body .team-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 10px 14px;
+  padding: 0 10px;
+  height: 32px;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+  background: var(--surface-muted);
+  border-radius: var(--radius-md);
+}
+
+.right-panel-body .team-trigger:hover {
+  color: var(--accent-color);
+  border-color: currentColor;
+}
+
 /* ============================================================
  * Modal Shell
  * ============================================================ */

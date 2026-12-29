@@ -3,16 +3,17 @@ import type { TranscriptItem } from "../types/app";
 import { chatMessages, formats, saveChat, type Format, type ChatMessages } from "../utils/chatExport";
 import "./shareChat.css";
 
-export function ShareChat({ messages }: { messages: TranscriptItem[] }) {
+export function ShareChat({ messages, onDismiss }: { messages: TranscriptItem[]; onDismiss?: () => void }) {
   const [snapshot, setSnapshot] = useState<ChatMessages>();
   return <>
-    <button type="button" className="file-editor-toggle" aria-label="分享聊天记录" title="分享聊天记录"
+    <button type="button" className="share-chat-trigger" aria-label="分享聊天记录" title="分享聊天记录"
       disabled={!messages.length} onClick={() => setSnapshot(chatMessages(messages))}>
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
         <path d="M12 15V3m-4 4 4-4 4 4M5 11H3v10h18V11h-2" />
       </svg>
+      分享聊天记录
     </button>
-    {snapshot && <ShareDialog messages={snapshot} close={() => setSnapshot(undefined)} />}
+    {snapshot && <ShareDialog messages={snapshot} close={() => { setSnapshot(undefined); onDismiss?.(); }} />}
   </>;
 }
 

@@ -1,8 +1,9 @@
+import { filterRawSdkOptions } from "@app/protocol";
 import { useState } from "react";
 import type { RunSettings } from "../../types/app";
 
 const fields = [
-  ["sdkOptionsJson", "Raw SDK Options JSON", "其他 SDK 选项。此处只接受 JSON 对象。"],
+  ["sdkOptionsJson", "Raw SDK Options JSON", "仅接受 JSON 对象。单独设置优先，权限、工作目录、模型和工具等由应用管理。计划模式和无工具会话不使用此处的 sandbox。"],
   ["settingsJson", "Settings JSON", "传递给当前运行的设置。"],
   ["managedSettingsJson", "Managed Settings JSON", "受管理的设置和限制。"],
   ["toolConfig", "Tool Config JSON", "按工具配置行为。"],
@@ -19,6 +20,15 @@ export function JsonOptions({settings, onUpdate, disabled}: {
   const [drafts, setDrafts] = useState<Record<string,string>>({});
   const error = drafts[key] !== undefined;
   const value = drafts[key] ?? settings[key];
+  function ignoredKeys(): string[] {
+    if (key !== "sdkOptionsJson" || error || !value.trim()) return [];
+    try {
+      const raw = JSON.parse(value);
+      const accepted = filterRawSdkOptions(raw);
+      return Object.keys(raw).filter(name => !Object.hasOwn(accepted, name));
+    } catch { return []; }
+  }
+  const ignored = ignoredKeys();
   function update(text: string) {
     if (text.trim()) {
       try {
@@ -54,6 +64,7 @@ export function JsonOptions({settings, onUpdate, disabled}: {
       {fields.map(([id, name], i) => <option key={id} value={i}>{name}{drafts[id] !== undefined ? " · 未保存" : settings[id].trim() ? " · 已配置" : ""}</option>)}
     </select>
     <p className="settings-hint">{help}</p>
+    {ignored.length > 0 && <p role="status" className="settings-hint">以下参数由应用管理或暂不支持，运行时会忽略：{ignored.join("、")}</p>}
     <textarea key={key} className="code-textarea" spellCheck={false} aria-invalid={error} disabled={disabled}
       aria-label={label} value={value} rows={7} placeholder="{}"
       onChange={event => update(event.target.value)}/>

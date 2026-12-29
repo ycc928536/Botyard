@@ -1,11 +1,12 @@
 .conversation > .agent-line.user {
-  max-width: min(700px, 85%);
-  margin-right: max(0px, (100% - 820px) / 2);
-  padding: 11px 16px;
+  max-width: min(650px, 92%);
+  margin-right: 0;
+  padding: 9px 13px;
   line-height: 1.65;
-  border: 1px solid color-mix(in srgb, var(--accent-color) 13%, var(--border-color));
-  border-radius: 16px 16px 6px 16px;
-  background: color-mix(in srgb, var(--accent-color) 7%, var(--surface-bg));
+  border: none;
+  border-radius: 14px 14px 4px 14px;
+  background: var(--surface-muted);
+  text-wrap: pretty;
   box-shadow: none;
   white-space: pre-wrap;
 }
@@ -74,26 +75,34 @@
 .snippet-controls button[aria-pressed=true] { color: var(--accent-color); background: var(--accent-soft); }
 .snippet pre:is(.markdown-code, .tool-output) { border: none; margin: 0; border-radius: 0; tab-size: 4; }
 .snippet[data-wrap=true] pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
-.conversation .diff-card { border-radius: 11px; box-shadow: var(--shadow-xs); }
-.diff-card > header:first-child {
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 14px;
-  background: var(--surface-muted);
+.snippet-preview-html {
+  background: #ffffff;
+  height: 320px;
 }
-.diff-card .diff-actions { flex-wrap: wrap; }
-.diff-card .file-list { padding: 5px; }
-.diff-card .file-row {
-  align-items: center;
-  padding: 7px 10px;
-  border-radius: 6px;
-  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+.snippet-preview-iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
 }
-.diff-card .file-row:hover { background: var(--surface-muted); }
-.diff-card .file-row:has([aria-pressed=true]) { background: var(--accent-soft); }
-.diff-card .file-path-button[aria-pressed=true] { color: var(--accent-color); }
-.diff-card .file-path-button { white-space: normal; overflow-wrap: anywhere; }
-.diff-card .file-row small { font-size: 12px; }
+.snippet-preview-svg-stage {
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  min-height: 140px;
+  background-image:
+    linear-gradient(45deg, var(--surface-muted) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--surface-muted) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--surface-muted) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--surface-muted) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+.snippet-preview-svg {
+  max-width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+}
 @media (prefers-reduced-motion: reduce) {
   .conversation > .agent-line { animation: none; }
 }
@@ -135,14 +144,46 @@
   padding-top: 1px;
   z-index: 1;
 }
-.conversation > .agent-line.user:has(.reply-actions) { margin-bottom: 28px; }
+.conversation > .agent-line.user:has(.reply-actions) { margin-bottom: 22px; }
+.conversation:not(.group-chat) > .agent-line.user:first-child { margin-top: 4px; }
+.conversation:not(.group-chat) > .agent-line.user + .agent-line { margin-top: 0; }
+.conversation:not(.group-chat) .default-assistant {
+  display: flex; align-items: center; color: var(--text-primary); gap: 7px;
+  margin-bottom: 9px; font-size: 14px; font-weight: var(--fw-600);
+}
+.reply-meta-effort {
+  font-style: normal;
+  font-weight: 400;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+.reply-meta-profile {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--border-color) 85%, transparent);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.conversation > .default-assistant { margin-top: 20px; }
+.conversation .default-assistant svg { color: var(--accent-color); flex: none; }
+.conversation:not(.group-chat) > .history-tools + .agent-line { margin-top: 5px; }
+.conversation .agent-line:has(+ :is(.diff-card,.diff-summary)) { margin-bottom: 0; padding-bottom: 0; }
+.conversation .agent-line + :is(.diff-card,.diff-summary) { margin-top: 6px; }
+.markdown-message .file-ref-label { overflow-wrap: anywhere; }
+.markdown-message .file-ref-link { max-width: 100%; white-space: normal; text-align: left; }
 .reply-actions button:focus-visible {
   outline: 2px solid var(--accent-color);
   outline-offset: -2px;
 }
 .conversation:not(.group-chat) > .agent-line:not(.subtle) .markdown-message {
-  line-height: 1.78;
-  gap: 14px;
+  line-height: 1.75;
+  gap: 12px;
   text-rendering: optimizeLegibility;
 }
 .conversation:not(.group-chat) .markdown-message :is(h2,h3,h4) {
@@ -168,19 +209,83 @@
 }
 .reply-actions button:hover { background: var(--surface-hover); color: var(--text-primary); }
 @media (hover: hover) {
-  .agent-line:not(:hover,:focus-within) .reply-actions button[data-feedback=false] { opacity: 0; }
+  .agent-line:not(.error,:hover,:focus-within) .reply-actions button:not([data-feedback=true]) {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 .conversation > .agent-line.error {
-  gap: 4px;
-  border: 0;
+  gap: 6px;
+  border: 1px solid color-mix(in srgb, var(--danger) 24%, var(--border-color));
   border-left: 3px solid var(--danger);
-  border-radius: 3px 9px 9px 3px;
-  background: color-mix(in srgb, var(--danger) 6%, var(--surface-bg));
-  padding: 10px 14px;
+  border-radius: 4px 10px 10px 4px;
+  background: color-mix(in srgb, var(--danger) 5%, var(--surface-bg));
+  padding: 12px 15px;
   box-shadow: none;
   font-size: 13px;
   color: var(--text-primary);
 }
+
+.error-card-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.error-card-icon {
+  flex: none;
+  color: var(--danger);
+}
+
+.error-card-advice {
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+.error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.error-action-primary,
+.error-action-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: var(--fw-500);
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast), opacity var(--transition-fast);
+}
+
+.error-action-primary {
+  border: 1px solid transparent;
+  background: var(--text-primary);
+  color: var(--surface-bg);
+}
+
+.error-action-primary:hover {
+  opacity: 0.88;
+}
+
+.error-action-secondary {
+  border: 1px solid var(--border-color);
+  background: var(--surface-bg);
+  color: var(--text-primary);
+}
+
+.error-action-secondary:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.agent-line.error .error-links { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 2px; }
 
 .agent-line.error .error-raw-toggle {
   align-self: flex-start;
@@ -278,6 +383,14 @@
   font-variant-numeric: tabular-nums;
 }
 .conversation.group-chat .agent-line .markdown-message { gap: 8px; line-height: 1.67; }
+.conversation.group-chat > .agent-line[data-member][data-summary]:not(.user, .tool, .error, .subtle, .approval-notice) {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-color);
+  font-size: 1em;
+}
+.group-chat [data-summary] .reply-author small { background: var(--accent-soft); color: var(--accent-color); }
+.group-chat [data-summary] .markdown-message { gap: 12px; line-height: 1.75; }
 .conversation.group-chat > .agent-line.subtle:not(.approval-notice) {
   display: flex;
   justify-content: center;
@@ -360,17 +473,17 @@
 /* Follow-up replies from the same bot hang under the first header. */
 .conversation:not(.group-chat) > .agent-line[data-continuation] { margin-top: 6px; }
 .conversation:not(.group-chat) > .history-tools { margin: 4px auto; }
-.conversation:not(.group-chat) > .history-tools > button { margin-left: -7px; }
+.conversation:not(.group-chat) > .history-tools > button { margin-left: -6px; }
 
-/* Intermediate replies (followed by tools or another reply) float their actions
-   at the top-right on hover instead of reserving an empty row underneath. */
-.conversation:not(.group-chat) > .agent-line:not(.user, .subtle, .tool):is(:has(+ .history-tools), :has(+ .agent-line.tool), :has(+ .agent-line[data-continuation])) {
-  position: relative;
+/* Keep copy beside an intermediate message without covering selectable text. */
+.conversation:not(.group-chat) > .agent-line:not(.user,.subtle,.tool,.error):has(+ .history-tools, + .agent-line[data-continuation]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 6px;
+  align-items: start;
 }
-.conversation:not(.group-chat) > .agent-line:not(.user, .subtle, .tool):is(:has(+ .history-tools), :has(+ .agent-line.tool), :has(+ .agent-line[data-continuation])) > .reply-actions {
-  position: absolute;
-  top: 2px;
-  right: 0;
+.conversation:not(.group-chat) > .agent-line > .reply-author { grid-column: 1 / -1; }
+.conversation:not(.group-chat) > .agent-line:not(.user):has(+ .history-tools, + .agent-line[data-continuation]) > .reply-actions {
   margin: 0;
 }
 

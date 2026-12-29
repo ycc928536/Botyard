@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { appearanceThemes, type AppearanceTheme } from "../appearanceThemes";
 import type { RunSettings } from "../types/app";
 import { loadRunSettings, normalizeRunSettings, persistRunSettings, sanitizeSettingsForStorage } from "./settingsStore";
 
@@ -305,10 +306,55 @@ describe("settings store", () => {
   });
 });
 
-describe("new color themes", () => {
-  it.each(["gray", "ocean", "lavender", "sakura", "bean", "cream"] as const)("keeps the saved %s theme", theme => {
-    const saved = { ...defaultSettings, appearance: { ...defaultSettings.appearance, theme } };
-    expect(normalizeRunSettings(saved, defaultSettings).appearance.theme).toBe(theme);
+describe("secretsUnavailable flag", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+    localStorage.clear();
+  });
+
+  it("survives normalizeRunSettings when the backend reports it", () => {
+    const normalized = normalizeRunSettings({ secretsUnavailable: true }, defaultSettings);
+    expect(normalized.secretsUnavailable).toBe(true);
+  });
+
+  it("defaults to false when the backend does not report it", () => {
+    const normalized = normalizeRunSettings({}, defaultSettings);
+    expect(normalized.secretsUnavailable).toBe(false);
+  });
+
+  it("is forwarded as-is to save_run_settings, so the backend can decide not to delete a key", async () => {
+    invokeMock.mockResolvedValue(undefined);
+    const settings = { ...defaultSettings, secretsUnavailable: true };
+
+    await persistRunSettings(settings);
+
+    expect(invokeMock).toHaveBeenCalledWith("save_run_settings", { settings });
+  });
+
+  it("is set on the fallback when the load command itself fails, but not for a first-run null result", async () => {
+    invokeMock.mockRejectedValueOnce(new Error("no keychain access"));
+    const failed = await loadRunSettings(defaultSettings);
+    expect(failed.secretsUnavailable).toBe(true);
+
+    invokeMock.mockResolvedValueOnce(null);
+    const firstRun = await loadRunSettings(defaultSettings);
+    expect(firstRun.secretsUnavailable).toBeFalsy();
+  });
+
+  it("is never written to localStorage, even when the fallback save path is used", async () => {
+    invokeMock.mockRejectedValue(new Error("not in tauri"));
+
+    await persistRunSettings({ ...defaultSettings, secretsUnavailable: true });
+
+    const persisted = localStorage.getItem("codebench.runSettings") ?? "";
+    expect(persisted).not.toContain("secretsUnavailable");
+  });
+});
+
+describe("color themes", () => {
+  it.each(Object.keys(appearanceThemes) as AppearanceTheme[])("keeps %s and its display mode when restoring settings", theme => {
+    const appearance = { ...defaultSettings.appearance, theme, colorMode: "system" as const };
+    expect(normalizeRunSettings({ appearance }, defaultSettings).appearance).toMatchObject(appearance);
   });
 });
 

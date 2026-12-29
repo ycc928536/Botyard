@@ -135,3 +135,11 @@ describe("file reference links", () => {
     expect(mdLink[0].props.onOpenFile).toBe(onOpenFile);
   });
 });
+
+it("links Chinese project paths inside code spans and keeps file locations intact", () => {
+  const path = "hds-project/deploy/docs/落盘迁移_Oracle_DATE坏字节_ORA-01801排查与修复.md";
+  const [node] = renderInlineMarkdown("\x60" + path + "\x60", "", vi.fn()) as any[];
+  expect(node.props.fileRef).toEqual({ path });
+  expect(parseFileReference("文档/排查.md:15:2")).toEqual({ path: "文档/排查.md", line: 15, column: 2 });
+  expect(parseFileReference("https://example.org/文档.md")).toBeNull();
+});

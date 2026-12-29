@@ -10,6 +10,7 @@ import { loadGitDiffSummary } from "../services/gitDiff";
 import type { TeamProgress } from "../components/TeamPanel";
 import type { ChangedFile } from "../types/app";
 import { botRuntime } from "./botPolicy";
+import { sumClaudeModelUsage, sumCodexUsage } from "./usageTokens";
 import { buildReadOnlyPreamble } from "./botPreamble";
 import { composeTurnPrompt, promptMode } from "./systemPrompts";
 import type { BundledTurn } from "./bundledSkills";
@@ -84,6 +85,15 @@ export async function* runTeam(options: Options): AsyncGenerator<AgentEvent> {
     saving = saving.then(() => options.save?.(snapshot));
     return saving;
   }
+  let teamTokensTotal = 0;
+  let teamTokensKnown = false;
+  // Sticky: once any member's own usage comes back unmeasurable, the group's total is unknown
+  // too, rather than silently summing only the members that did report — an incomplete sum would
+  // understate the group's real usage without saying so.
+  let teamTokensUnknown = false;
+  // Set once the group's usage has been reported through the normal "done" path, so the
+  // `finally` block below never reports it a second time.
+  let usageReported = false;
   let decisions:string[] = [];
   const reviewQueue: {index:number; key:string; bot:Bot; task:string; answer:string; lesson:string}[] = [];
   let steps: TeamProgress["steps"] = [];
@@ -104,18 +114,32 @@ export async function* runTeam(options: Options): AsyncGenerator<AgentEvent> {
   async function* turn(bot: Bot, prompt: string, readOnly: boolean, sink?: { text: string }, path?:string): AsyncGenerator<AgentEvent, string> {
     let started = false;
     for (let attempt = 0; ; attempt++) {
+      // Reset per attempt: a retried attempt gets its own fresh chance to produce a "result",
+      // independent of whether an earlier attempt (before the retry) ever did.
+      let gotResult = false;
       try {
-        return yield* attemptTurn(bot,prompt,readOnly,() => { started = true; },sink,path);
+        return yield* attemptTurn(bot,prompt,readOnly,() => { started = true; },() => { gotResult = true; },sink,path);
       } catch (error) {
         const reason = String(error);
         if (attempt || !team.retry || started || cancelled() || /1113|余额不足|认证失败|401|403|429/i.test(reason) ||
-            !/ECONNRESET|ETIMEDOUT|fetch failed|502|503|504|连接超时|网络超时/i.test(reason)) throw error;
+            !/ECONNRESET|ETIMEDOUT|fetch failed|502|503|504|连接超时|网络超时/i.test(reason)) {
+          // This member did real work (tool calls, streamed text, …) but this attempt ends here
+          // without ever producing a "result" — its usage is genuinely unknown, not zero, so the
+          // group's total must not silently sum only the members that did report. When a result
+          // WAS received (even an error result, or a success result whose content turned out to
+          // be an API error), the result branch in attemptTurn already decided known/unknown for
+          // it — this catch must not override that back to "unknown". A member that fails and
+          // retries before ever starting (below) isn't this case either: nothing of its own was
+          // consumed under the attempt that failed.
+          if (started && !gotResult) teamTokensUnknown = true;
+          throw error;
+        }
         note(bot.name + " · 临时错误，重试一次",bot.name,bot.id);
       }
     }
   }
 
-  async function* attemptTurn(bot:Bot,prompt:string,readOnly:boolean,started:()=>void,sink?:{text:string},path?:string):AsyncGenerator<AgentEvent,string> {
+  async function* attemptTurn(bot:Bot,prompt:string,readOnly:boolean,started:()=>void,gotResult:()=>void,sink?:{text:string},path?:string):AsyncGenerator<AgentEvent,string> {
     if (cancelled()) return "";
     if (!options.route && options.codex && bot.noTools) throw new Error(bot.name + " 仅支持 Claude SDK 对话模式");
     const skills = readOnly ? undefined : await options.bundled?.(bot, {
@@ -156,6 +180,13 @@ export async function* runTeam(options: Options): AsyncGenerator<AgentEvent> {
       if (cancelled()) return "";
       if (event.type === "error") throw new Error(bot.name + " · " + event.message);
       if (event.type === "result") {
+        gotResult();
+        // A member's own turn is always a fresh, non-resumed query, so its cumulative usage
+        // equals exactly this turn's consumption, with no snapshot to diff against. Counted even
+        // for a failing result, since the engine may still have billed and reported usage for it.
+        const memberTokens = onCodex ? sumCodexUsage(event.usage) : sumClaudeModelUsage(event.modelUsage);
+        if (memberTokens !== undefined) { teamTokensTotal += memberTokens; teamTokensKnown = true; }
+        else teamTokensUnknown = true;
         if (event.subtype !== "success") throw new Error(bot.name + " · " + (event.result || event.errors?.join("\n") || event.subtype));
         result = event.result ?? text;
         const apiFailure = [result, text].find(value => /^API Error:.*(?:CERTIFICATE|Unable to connect to API)/i.test(value.trim()));
@@ -618,6 +649,12 @@ export async function* runTeam(options: Options): AsyncGenerator<AgentEvent> {
       if (answers.length) await rememberLessons(bot,request.prompt,answers.join("\n"),request.cwd,cancelled);
     }
     if (!cancelled()) report("done");
+    // Members swallow their own "result" events (above) rather than yielding them, so this
+    // synthetic one carries the group's aggregated usage through the normal lastRun/usage-stats path.
+    if (!cancelled() && teamTokensKnown && !teamTokensUnknown) {
+      usageReported = true;
+      yield { type: "result", subtype: "success", turnTokens: teamTokensTotal, silent: true };
+    }
   } catch (error) {
     if (!cancelled()) for (const index of running) failedStep(index);
     running.clear();
@@ -625,5 +662,11 @@ export async function* runTeam(options: Options): AsyncGenerator<AgentEvent> {
     if (!cancelled()) throw error;
   } finally {
     if (cancelled()) report("stopped");
+    // Whatever usage members already incurred before a failure, a pending-confirmation pause, or
+    // any other early exit must still surface — never silently dropped — but exactly once, and
+    // never double-counted: a resumed attempt starts its own fresh total and only re-runs members
+    // whose results the recovery journal doesn't already have, so nothing already reported here
+    // is re-executed (and re-counted) on resume.
+    if (!usageReported && teamTokensKnown && !teamTokensUnknown) yield { type: "result", subtype: "success", turnTokens: teamTokensTotal, silent: true };
   }
 }

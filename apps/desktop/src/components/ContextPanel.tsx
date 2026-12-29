@@ -174,7 +174,8 @@ export function ContextIndicator({ thread, run, busy, open, onOpenChange, onRese
   const size = useMemo(() => analyze(run.transcript,thread.contextStart).total + estimate(thread.summary ?? ""),
     [thread.contextStart,thread.summary,run.transcript]);
   const label = size > 999 ? (size/1000).toFixed(1)+"k" : String(size);
-  const usage = run.contextUsage;
+  const usage = run.contextUsage?.maxTokens ? run.contextUsage : undefined;
+  const caption = usage ? percent(usage.totalTokens, usage.maxTokens) : size ? "≈" + label : "";
   // Same threshold the panel uses, so the chip and the panel agree on "nearly full".
   const high = !!usage && usage.totalTokens >= usage.maxTokens * .8;
 
@@ -201,11 +202,18 @@ export function ContextIndicator({ thread, run, busy, open, onOpenChange, onRese
     };
   }, [open]);
 
+  const fillPct = usage ? Math.min(100, Math.round(100 * usage.totalTokens / usage.maxTokens)) : size ? Math.min(100, Math.max(4, Math.round(size / 2000))) : 0;
+
   return <div className="context-launcher" ref={wrapper}>
     <button ref={trigger} className={high ? "wb-launch context-high" : "wb-launch"} type="button"
       aria-expanded={open} aria-haspopup="dialog"
-      title={usage?"上一轮上下文用量":"对话文本估算"} onClick={()=>onOpenChange(!open)}>
-      上下文{usage ? " "+percent(usage.totalTokens,usage.maxTokens) : size ? " ≈"+label : ""}
+      aria-label={caption ? "上下文 " + caption : "上下文"}
+      title={usage ? "上一轮上下文用量 " + caption : size ? "对话文本估算 " + caption + " tokens" : "上下文"}
+      onClick={()=>onOpenChange(!open)}>
+      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
+        <circle cx="10" cy="10" r="8" opacity=".2" />
+        <circle cx="10" cy="10" r="8" transform="rotate(-90 10 10)" pathLength="100" strokeDasharray={fillPct + " 100"} />
+      </svg>
     </button>
     {open && <div className="context-popover" role="dialog" aria-label="上下文">
       <ContextPanel thread={thread} run={run} busy={busy}

@@ -1,13 +1,18 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ToolCall, TranscriptItem } from "../types/app";
 import type { FileReference } from "../utils/openEditor";
 import { isApprovalMessage } from "../utils/markdown";
-import { TranscriptMessage } from "./TranscriptMessage";
+import { AssistantHeading, TranscriptMessage } from "./TranscriptMessage";
 import { ToolCallRow, summarizeToolCalls } from "./ToolCallRow";
 import { ChevronRightIcon } from "./Icons";
 import "./conversationHistory.css";
 
 const PAGE_SIZE = 80;
+const defaultAssistant = Symbol("assistant");
+
+function isReply(message: TranscriptItem) {
+  return (!message.tone || message.tone === "normal") && !isApprovalMessage(message.text);
+}
 
 type HistoryProps = {
   focusIndex?:number;
@@ -20,10 +25,15 @@ type HistoryProps = {
   botEmoji?: Record<string, string>;
   onEdit?: (message: TranscriptItem) => void;
   onRetry?: () => void;
+  onFork?: (index: number) => void;
+  onSwitchModelRetry?: () => void;
+  switchModelLabel?: string;
+  /** Offered on the error that ended the latest turn; earlier runs keep no record. */
+  onShowDetails?: () => void;
   onOpenFile?: (ref: FileReference) => void;
 };
 
-export function ConversationHistory({ focusIndex, messages, running, collapsible, botEmoji, onEdit, onRetry, onOpenFile, initialFirst, onPage }: HistoryProps) {
+export const ConversationHistory = memo(function ConversationHistory({ focusIndex, messages, running, collapsible, botEmoji, onEdit, onRetry, onFork, onSwitchModelRetry, switchModelLabel, onShowDetails, onOpenFile, initialFirst, onPage }: HistoryProps) {
   const [firstLoaded, setFirstLoaded] = useState<number | undefined>(initialFirst);
   const anchor = useRef<{ element: HTMLElement; bottom: number } | null>(null);
   const first = Math.min(firstLoaded ?? Infinity, Math.max(0, messages.length - PAGE_SIZE));
@@ -52,8 +62,11 @@ export function ConversationHistory({ focusIndex, messages, running, collapsible
     }
   }
 
+  let errorIndex = messages.length - 1;
+  while (errorIndex >= first && !["error", "user"].includes(messages[errorIndex].tone ?? "")) errorIndex--;
+
   const rows: ReactNode[] = [];
-  let previousAuthor: string | undefined;
+  let previousAuthor: string | typeof defaultAssistant | undefined;
   let stepLabel: string | undefined;
   for (let index = first; index < messages.length;) {
     const message = messages[index];
@@ -72,14 +85,20 @@ export function ConversationHistory({ focusIndex, messages, running, collapsible
         }
       }
       // Consecutive replies from the same bot (tool records in between) share one header.
-      const author = !message.tone || message.tone === "normal" ? message.author : undefined;
+      // A legacy transcript may start with a system introduction that has no tone.
+      const fallback = !collapsible && (index > 0 || message.tone === "normal") ? defaultAssistant : undefined;
+      const author = isReply(message) ? (message.author ?? fallback) : undefined;
       rows.push(<TranscriptMessage key={message.id} message={message} index={index}
         onEdit={message.tone === "user" ? onEdit : undefined}
         onRetry={index === retryIndex ? onRetry : undefined}
+        onFork={!running && isReply(message) ? onFork : undefined}
+        onSwitchModelRetry={index === retryIndex && message.tone === "error" ? onSwitchModelRetry : undefined}
+        switchModelLabel={switchModelLabel}
+        onShowDetails={index === errorIndex && message.tone === "error" ? onShowDetails : undefined}
         onOpenFile={onOpenFile}
         continuation={!!author && author === previousAuthor && !stepLabel} stepLabel={stepLabel}
         emoji={message.botId ? botEmoji?.[message.botId] : undefined}
-        collapsible={collapsible} latest={running && index === messages.length - 1} />);
+        collapsible={collapsible} latest={stepLabel === "协调总结" || (running && index === messages.length - 1)} />);
       previousAuthor = author;
       stepLabel = undefined;
       index++;
@@ -87,6 +106,12 @@ export function ConversationHistory({ focusIndex, messages, running, collapsible
     }
     const start = index;
     while (messages[index]?.tone === "tool") index++;
+    // A turn can start with file reads. Use its recorded speaker, even if the model has since changed.
+    const next = messages[index];
+    if (!collapsible && !previousAuthor && next && !next.botId && !next.subagent && isReply(next)) {
+      rows.push(<AssistantHeading key={"heading-" + message.id} author={next.author} meta={next.meta} />);
+      previousAuthor = next.author ?? defaultAssistant;
+    }
     rows.push(<ToolGroup focusIndex={focusIndex} key={message.id} messages={messages.slice(start, index)}
       running={running && index === messages.length} active={running} start={start} collapsible={collapsible} />);
   }
@@ -101,7 +126,7 @@ export function ConversationHistory({ focusIndex, messages, running, collapsible
     }}>加载更早的消息 <span>剩余 {first} 条</span></button>}
     {rows}
   </>;
-}
+});
 
 function formatGroupDuration(calls: ToolCall[], liveNow?: number): string | undefined {
   let minStart = Infinity;
@@ -123,6 +148,12 @@ function ToolGroup({ focusIndex, messages, start, running, active }: HistoryProp
   const calls = messages.flatMap(message => message.tool ? [message.tool] : []);
   const legacy = messages.length - calls.length;
   const failed = calls.filter(call => call.status === "error").length;
+  let totalPlus = 0;
+  let totalMinus = 0;
+  for (const call of calls) {
+    totalPlus += call.plus ?? 0;
+    totalMinus += call.minus ?? 0;
+  }
 
   useEffect(() => {
     if (!running) return;
@@ -138,11 +169,17 @@ function ToolGroup({ focusIndex, messages, start, running, active }: HistoryProp
 
   return <section className="history-tools" data-running={running || undefined}>
     <button type="button" className="history-tools-toggle" aria-expanded={expanded} onClick={() => setManual(!expanded)}>
+      <ChevronRightIcon size={13} className="history-tools-chevron" aria-hidden="true" />
       <span className="history-tools-summary">{summary}</span>
+      {(totalPlus > 0 || totalMinus > 0) && (
+        <span className="history-tools-diff" aria-label={`新增 ${totalPlus} 行，删除 ${totalMinus} 行`}>
+          <ins>+{totalPlus}</ins>
+          <del>-{totalMinus}</del>
+        </span>
+      )}
       {duration && <span className="history-tools-duration">{duration}</span>}
       {failed > 0 && <em className="history-tools-failed">{failed} 项失败</em>}
       {running && <span className="history-tools-live">运行中</span>}
-      <ChevronRightIcon size={12} className="history-tools-chevron" aria-hidden="true" />
     </button>
     {expanded && <div className="history-tools-list">
       {messages.map((message, index) => message.tool

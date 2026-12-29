@@ -1,3 +1,4 @@
+import { appearanceThemes } from "../appearanceThemes";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -24,38 +25,30 @@ function contrast(a: string, b: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-const THEME_BLOCKS = [
-  ["default (light)", /\.codex-window\s*\{([\s\S]*?)\n\}/],
-  ["forest (light)", /\.codex-window\[data-theme="forest"\]\s*\{([\s\S]*?)\n\}/],
-  ["forest (dark)", /\.codex-window\[data-theme="forest"\]\[data-color-mode="dark"\]\s*\{([\s\S]*?)\n\}/],
-  ["mint (light)", /\.codex-window\[data-theme="mint"\]\s*\{([\s\S]*?)\n\}/],
-  ["mint (dark)", /\.codex-window\[data-theme="mint"\]\[data-color-mode="dark"\]\s*\{([\s\S]*?)\n\}/],
-  ["honey (light)", /\.codex-window\[data-theme="honey"\]\s*\{([\s\S]*?)\n\}/],
-  ["honey (dark)", /\.codex-window\[data-theme="honey"\]\[data-color-mode="dark"\]\s*\{([\s\S]*?)\n\}/],
-  ["parchment (light)", /\.codex-window\[data-theme="parchment"\]\s*\{([\s\S]*?)\n\}/],
-  ["parchment (dark)", /\.codex-window\[data-theme="parchment"\]\[data-color-mode="dark"\]\s*\{([\s\S]*?)\n\}/],
-  ["gray (light)", /\.codex-window\[data-theme="gray"\]\s*\{([\s\S]*?)\n\}/],
-  ["gray (dark)", /\.codex-window\[data-theme="gray"\]\[data-color-mode="dark"\]\s*\{([\s\S]*?)\n\}/],
-  ["ocean (light)", /\.codex-window\[data-theme="ocean"\]\s*\{([\s\S]*?)\n\}/],
-  ["ocean (dark)", /\.codex-window\[data-theme="ocean"\]\[data-color-mode="dark"\]\s*\{([\s\S]*?)\n\}/],
-  ["lavender (light)", /\.codex-window\[data-theme="lavender"\]\s*\{([\s\S]*?)\n\}/],
-  ["lavender (dark)", /\.codex-window\[data-theme="lavender"\]\[data-color-mode="dark"\]\s*\{([\s\S]*?)\n\}/],
-  ["sakura (light)", /\.codex-window\[data-theme="sakura"\]\s*\{([\s\S]*?)\n\}/],
-  ["sakura (dark)", /\.codex-window\[data-theme="sakura"\]\[data-color-mode="dark"\]\s*\{([\s\S]*?)\n\}/],
-  ["bean (light)", /\.codex-window\[data-theme="bean"\]\s*\{([\s\S]*?)\n\}/],
-  ["bean (dark)", /\.codex-window\[data-theme="bean"\]\[data-color-mode="dark"\]\s*\{([\s\S]*?)\n\}/],
-  ["cream (light)", /\.codex-window\[data-theme="cream"\]\s*\{([\s\S]*?)\n\}/],
-  ["cream (dark)", /\.codex-window\[data-theme="cream"\]\[data-color-mode="dark"\]\s*\{([\s\S]*?)\n\}/]
-] as const;
+const selectors = [
+  ".codex-window",
+  ...Object.keys(appearanceThemes).flatMap(name => [
+    `.codex-window[data-theme="${name}"]`,
+    `.codex-window[data-theme="${name}"][data-color-mode="dark"]`
+  ])
+];
+
+function variables(selector: string) {
+  const block = css.split(`${selector} {`)[1]?.split("}")[0];
+  if (!block) throw new Error(`theme block not found: ${selector}`);
+  return block;
+}
 
 describe("highlight.js token colors meet WCAG AA contrast against --code-bg", () => {
-  it.each(THEME_BLOCKS)("%s", (_label, pattern) => {
-    const block = css.match(pattern)?.[1];
-    expect(block, `theme block not found: ${pattern}`).toBeTruthy();
-    const codeBg = hexOf(block!, "code-bg");
+  it.each(selectors)("%s", selector => {
+    const shared = selector.endsWith('[data-color-mode="dark"]')
+      ? variables('.codex-window[data-color-mode="dark"]')
+      : variables(".codex-window");
+    const block = variables(selector) + shared;
+    const codeBg = hexOf(block, "code-bg");
     expect(codeBg).toBeTruthy();
     for (const token of ["hljs-keyword", "hljs-string", "hljs-number", "hljs-builtin", "hljs-comment"]) {
-      const color = hexOf(block!, token) ?? hexOf(css, token);
+      const color = hexOf(block, token);
       expect(color, `${token} not resolvable`).toBeTruthy();
       expect(contrast(color!, codeBg!), `${token} vs --code-bg (${codeBg})`).toBeGreaterThanOrEqual(4.5);
     }

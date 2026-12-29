@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { ShortcutSettings, useWorkbenchShortcuts } from "./ShortcutSettings";
-import { CommandPalette } from "../CommandPalette";
+
 
 it("updates bindings, rejects duplicates and restores defaults", () => {
   const sidebar = vi.fn();
@@ -24,18 +24,22 @@ it("updates bindings, rejects duplicates and restores defaults", () => {
   expect(sidebar).toHaveBeenCalledTimes(2);
 });
 
-it("rebinds the command palette and ignores shortcuts inside dialogs", () => {
-  const { container } = render(<><CommandPalette commands={[]} /><ShortcutSettings /></>);
+it("rebinds the search and ignores shortcuts inside dialogs", () => {
+  const search = vi.fn();
+  function Harness() {
+    useWorkbenchShortcuts({palette: search, sidebar: vi.fn(), panel: vi.fn(), newChat: vi.fn(), settings: vi.fn(), details: vi.fn()});
+    return <><dialog/><ShortcutSettings /></>;
+  }
+  const { container } = render(<Harness />);
   const dialog = container.querySelector("dialog")!;
-  dialog.showModal = vi.fn();
-  const button = screen.getByRole("button", { name: "修改命令面板快捷键" });
+  const button = screen.getByRole("button", { name: "修改搜索快捷键" });
   fireEvent.click(button);
   fireEvent.keyDown(button, { key: "j", ctrlKey: true, shiftKey: true });
   fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-  expect(dialog.showModal).not.toHaveBeenCalled();
+  expect(search).not.toHaveBeenCalled();
   fireEvent.keyDown(window, { key: "j", ctrlKey: true, shiftKey: true });
-  expect(dialog.showModal).toHaveBeenCalledTimes(1);
+  expect(search).toHaveBeenCalledTimes(1);
   dialog.open = true;
   fireEvent.keyDown(window, { key: "j", ctrlKey: true, shiftKey: true });
-  expect(dialog.showModal).toHaveBeenCalledTimes(1);
+  expect(search).toHaveBeenCalledTimes(1);
 });

@@ -1,0 +1,71 @@
+.bot-memory {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.bot-memory .wb-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 0;
+  padding: 0;
+}
+
+.bot-memory .wb-row button {
+  white-space: nowrap;
+  flex: none;
+}
+
+.bot-memory .wb-query {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  margin: 0;
+  padding: 0 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--surface-bg);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.bot-memory .wb-query:focus {
+  outline: none;
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.bot-memory li:last-child {
+  border-bottom: 0;
+}
+
+.bot-memory ul { max-height: none; }
+
+.bot-memory-head button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.bot-memory .bot-memory-text small { display: block; margin-top: 4px; }
+
+.bot-memory .memory-filters,
+.bot-memory .memory-clean { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+
+.bot-memory .memory-filters button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-color); }
+
+.bot-memory .memory-clean {
+  position: sticky;
+  bottom: 0;
+  background: var(--surface-bg);
+  padding: 10px 0;
+  justify-content: space-between;
+  border-top: 1px solid var(--border-color);
+}
+
+.bot-memory .memory-clean button:last-child:not(:disabled) { color: var(--danger); }
+
+.bot-memory input[type=checkbox] { width: 15px; flex: none; accent-color: var(--accent-color); }

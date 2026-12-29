@@ -16,16 +16,16 @@ it("resolves a bot profile and budgets without storing credentials",async()=>{
   expect(saved.policy).toEqual(bot.policy);
   expect(botRuntime(saved,"codex")).toBe("sdk");
   expect(cleanPolicy({...bot.policy,apiKey:"secret"})).toEqual(bot.policy);
-  const result=configureBotTurn(saved,input,settings,false,{});
+  const result=configureBotTurn(saved,input,settings,"sdk",{});
   expect(result).toMatchObject({apiKey:profile.apiKey,baseUrl:profile.baseUrl,model:profile.model,sessionId:undefined,maxBudgetUsd:1,effort:"high"});
   expect(Object.keys(result.mcpServers!)).toEqual(["b"]);
-  expect(()=>configureBotTurn(saved,{...input,prompt:"more than ten"},settings,false,{})).toThrow("超出");
-  expect(()=>configureBotTurn(saved,input,defaultRunSettings,false,{})).toThrow("已移除");
+  expect(()=>configureBotTurn(saved,{...input,prompt:"more than ten"},settings,"sdk",{})).toThrow("超出");
+  expect(()=>configureBotTurn(saved,input,defaultRunSettings,"sdk",{})).toThrow("已移除");
 });
 it("never forwards SDK credentials to CLI or enables write access for a reader",()=>{
-  const configured=configureBotTurn({...bot,policy:{runtime:"codex",access:"plan",codexModel:"cli"}},input,settings,true,{});
+  const configured=configureBotTurn({...bot,policy:{runtime:"codex",access:"plan",codexModel:"cli"}},input,settings,"codex",{});
   expect(configured).toMatchObject({apiKey:undefined,model:"cli",permissionMode:"plan",mcpServers:{}});
-  expect(()=>configureBotTurn(bot,input,settings,true,{})).toThrow("预算");
+  expect(()=>configureBotTurn(bot,input,settings,"codex",{})).toThrow("预算");
 });
 it("deduplicates successful bot lessons and skips secrets",async()=>{
   const b = {...bot,id:"learning-test",policy:{learn:true}};
@@ -39,7 +39,7 @@ it("deduplicates successful bot lessons and skips secrets",async()=>{
 });
 
 it("preserves project-free scope even with a read-only bot policy",()=>{
-  const configured=configureBotTurn({...bot,policy:{access:"plan"}},{...input,cwd:undefined,tools:[]},settings,false,{});
+  const configured=configureBotTurn({...bot,policy:{access:"plan"}},{...input,cwd:undefined,tools:[]},settings,"sdk",{});
   expect(configured.tools).toEqual([]);
   expect(configured.mcpServers).toEqual({});
 });

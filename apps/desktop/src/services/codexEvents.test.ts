@@ -30,8 +30,10 @@ it("summarises file changes by path", () => {
     .toEqual([{ type: "tool_stop", toolUseId: "f1", content: "Edit: src/a.ts、src/b.ts" }]);
 });
 
-it("turns a completed turn into a success result", () => {
+it("turns a completed turn into a success result, forwarding its usage for token accounting", () => {
   expect(codexEventsFromLine('{"type":"turn.completed","usage":{"input_tokens":10}}'))
+    .toEqual([{ type: "result", subtype: "success", usage: { input_tokens: 10 } }]);
+  expect(codexEventsFromLine('{"type":"turn.completed"}'))
     .toEqual([{ type: "result", subtype: "success" }]);
 });
 

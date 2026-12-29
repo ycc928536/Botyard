@@ -1,0 +1,109 @@
+.profile-models { display: grid; gap: 8px; min-width: 0; font-size: 12px; }
+.profile-models-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.profile-model, .profile-model-add {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 26px;
+  border: 1px solid var(--border-color);
+  border-radius: 7px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.profile-models button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.profile-models button:disabled { cursor: not-allowed; opacity: .55; }
+.profile-models button:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 1px; border-radius: 6px; }
+.profile-model > button:first-child {
+  overflow: hidden;
+  padding: 4px 9px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.profile-model:hover { color: var(--text-primary); }
+.profile-model[data-current] { border-color: var(--accent-color); background: var(--accent-soft); color: var(--text-primary); }
+.profile-model .profile-model-remove { padding: 4px 8px 4px 2px; }
+.profile-models .profile-model-add { padding: 4px 9px; border: 1px dashed var(--border-color); }
+
+/* Mira-style pure single-column model list inside ModelSwitchDialog */
+.profile-models-vertical { gap: 4px; font-size: 13px; }
+.profile-models-rows { display: grid; gap: 1px; }
+.profile-model-row { display: flex; align-items: center; min-width: 0; border-radius: 8px; }
+.profile-model-row > button:first-child {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 35px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: var(--text-primary);
+  font-size: 13px;
+  text-align: left;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.profile-model-row > button:first-child:hover:not(:disabled) { background: var(--surface-muted); }
+.profile-model-row[data-current] > button:first-child {
+  background: color-mix(in srgb, var(--accent-color) 10%, transparent);
+  color: var(--accent-color);
+  font-weight: var(--fw-550);
+}
+.profile-model-glyph {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--text-secondary);
+}
+.profile-model-row[data-current] .profile-model-glyph { color: var(--accent-color); }
+.profile-model-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.profile-model-check {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  color: var(--accent-color);
+}
+.profile-models-vertical .profile-model-add {
+  justify-content: flex-start;
+  width: 100%;
+  margin-top: 2px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+  opacity: 0.78;
+}
+.profile-models-vertical .profile-model-add:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--surface-muted);
+  opacity: 1;
+}
+
+.profile-model-picker { display: grid; gap: 6px; padding: 8px; border: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent); border-radius: 8px; background: var(--surface-bg); }
+.profile-model-picker > div { display: flex; gap: 6px; }
+.profile-models .profile-model-picker input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 7px;
+  background: var(--surface-bg);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.profile-models .profile-model-picker input:focus { outline: none; border-color: var(--accent-color); box-shadow: 0 0 0 3px var(--accent-ring); }
+.profile-models .profile-model-picker > div button { padding: 4px 10px; border: 1px solid var(--border-color); border-radius: 7px; white-space: nowrap; }
+.profile-model-picker ul { max-height: 190px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.profile-model-picker li button { width: 100%; padding: 6px 8px; border-radius: 6px; overflow-wrap: anywhere; text-align: left; }
+.profile-model-picker li button:hover { background: var(--accent-soft); }
+.profile-model-picker small { color: var(--text-muted); overflow-wrap: anywhere; }

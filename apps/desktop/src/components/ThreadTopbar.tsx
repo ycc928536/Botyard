@@ -1,90 +1,121 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChatTitle } from "./ChatTitle";
-import { ActivityIcon, FileIcon, SparkleIcon } from "./Icons";
+import { PlusIcon } from "./Icons";
+import { ShareChat } from "./ShareChat";
+import type { TranscriptItem } from "../types/app";
 import { getStatusLabel } from "../utils/misc";
 
+function ThreadOptions({ children, messages }: { children: (dismiss: () => void) => ReactNode; messages: TranscriptItem[] }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    function outside(event: Event) {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    }
+    const container = root.current;
+    function closeDialog(event: Event) {
+      // StrictMode may immediately reopen a dialog before the queued close event fires.
+      if (event.target instanceof HTMLDialogElement && !event.target.open) dismiss();
+    }
+    container?.addEventListener("close", closeDialog, true);
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    return () => {
+      container?.removeEventListener("close", closeDialog, true);
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+    };
+  }, [open]);
+
+  function dismiss() {
+    setOpen(false);
+    trigger.current?.focus();
+  }
+
+  return <div className="thread-options" ref={root} onKeyDown={event => {
+    if (open && event.key === "Escape" && !(event.target as Element).closest("dialog")) {
+      if (root.current?.querySelector(".activity-popover")) return;
+      event.stopPropagation();
+      dismiss();
+    }
+  }}>
+    <button className="thread-more" type="button" ref={trigger} aria-label="更多会话操作"
+      title="更多会话操作" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+        <circle cx="4" cy="10" r="1.35" /><circle cx="10" cy="10" r="1.35" /><circle cx="16" cy="10" r="1.35" />
+      </svg>
+    </button>
+    <div className="thread-options-list" role="group" aria-label="会话操作" hidden={!open}>
+      {children(dismiss)}
+      <ShareChat messages={messages} onDismiss={dismiss} />
+    </div>
+  </div>;
+}
+
 type ThreadTopbarProps = {
-  isFileEditorOpen?: boolean;
-  isRunDetailsOpen?: boolean;
-  onToggleRunDetails?: () => void;
-  onToggleFileEditor?: () => void;
+  messages: TranscriptItem[];
+  binding?: ReactNode;
+  onDirectory?: (action: "terminal" | "editor" | "finder") => void;
+  panel?: ReactNode;
+  splitOpen?: boolean;
+  onToggleSplit?: () => void;
   status?: "idle" | "queued" | "running" | "complete" | "error" | "cancelled";
   activity?: React.ReactNode;
   controls?: React.ReactNode;
+  leading?: React.ReactNode;
   titleSuffix?: React.ReactNode;
   onRename?: (title: string) => void;
+  onNewSession?: () => void;
   title: string;
-  workspaceName: string;
   workingDirectory?: string;
-  mcpActivity?: Record<string, number>;
 };
 
 export function ThreadTopbar({
-  isFileEditorOpen = false,
-  isRunDetailsOpen = false,
-  onToggleRunDetails,
-  onToggleFileEditor,
+  messages, binding, onDirectory, panel,
+  splitOpen = false,
+  onToggleSplit,
   status = "idle",
   activity, controls,
+  leading,
   titleSuffix,
   onRename,
+  onNewSession,
   title,
-  workspaceName,
-  workingDirectory,
-  mcpActivity
+  workingDirectory
 }: ThreadTopbarProps) {
-  const activeMcpServers = mcpActivity
-    ? Object.entries(mcpActivity).filter(([, count]) => count > 0)
-    : [];
+  const rename = useRef<() => void>(null);
   return (
-    <header title={workingDirectory} className="thread-topbar" data-status={status}>
-      <div className="title-cluster">
+    <header title={workingDirectory} className="thread-topbar" data-status={status} data-tauri-drag-region="">
+      <div className="title-cluster" data-tauri-drag-region="">
         {controls}
-        <span className="doc-icon"><SparkleIcon size={18} /></span>
-        {onRename ? <ChatTitle title={title} workspace={workspaceName} onRename={onRename} /> :
-          <div><small>{workspaceName}</small><strong>{title}</strong></div>}
-        {titleSuffix}
+        <div className="title-breadcrumb" data-tauri-drag-region="">
+          {leading}
+          {onRename ? <ChatTitle ref={rename} title={title} onRename={onRename} /> : <strong>{title}</strong>}
+          {titleSuffix}
+          {onNewSession && (
+            <button type="button" className="topbar-new-session" aria-label="快速新建会话" title="新建会话" onClick={onNewSession}>
+              <PlusIcon size={14} aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
-      <div className="thread-topbar-right">
+      <div className="thread-topbar-right" data-tauri-drag-region="">
         {activity ?? (status !== "idle" && <dl className="run-summary" aria-label="运行摘要">
           <div><dt>状态</dt><dd>{getStatusLabel(status)}</dd></div>
         </dl>)}
-        {activeMcpServers.length > 0 ? (
-          <dl className="run-summary mcp-live-summary" aria-label="MCP 实时调用">
-            <div>
-              <dt>MCP</dt>
-              <dd className="mcp-live">
-                {activeMcpServers.map(([server, count]) => (
-                  <span key={server} className="mcp-live-chip" title={`${server} · 本次调用 ${count} 次`}>
-                    {server}<em>{count}</em>
-                  </span>
-                ))}
-              </dd>
-            </div>
-          </dl>
-        ) : null}
-        {onToggleFileEditor ? (
-          <button
-            aria-pressed={isFileEditorOpen}
-            className={`file-editor-toggle ${isFileEditorOpen ? "active" : ""}`}
-            type="button"
-            onClick={onToggleFileEditor}
-            title="文件编辑器"
-          >
-            <FileIcon size={16} />
-          </button>
-        ) : null}
-        {onToggleRunDetails ? (
-          <button
-            aria-label="运行详情"
-            aria-pressed={isRunDetailsOpen}
-            className={`run-details-toggle ${isRunDetailsOpen ? "active" : ""}`}
-            type="button"
-            onClick={onToggleRunDetails}
-            title="运行详情"
-          >
-            <ActivityIcon size={16} />
-          </button>
-        ) : null}
+        <ThreadOptions messages={messages}>{dismiss => <>
+          {onRename && <button type="button" onClick={() => { dismiss(); rename.current?.(); }}>重命名</button>}
+          {onToggleSplit && <button type="button" onClick={() => { dismiss(); onToggleSplit(); }}>{splitOpen ? "关闭分屏" : "分屏对比"}</button>}
+          {binding}
+          {onDirectory && <>
+            <button type="button" onClick={() => { dismiss(); onDirectory("editor"); }}>在编辑器中打开</button>
+            <button type="button" onClick={() => { dismiss(); onDirectory("terminal"); }}>在终端中打开目录</button>
+            <button type="button" onClick={() => { dismiss(); onDirectory("finder"); }}>打开所在文件夹</button>
+          </>}
+        </>}</ThreadOptions>
+        {panel}
       </div>
     </header>
   );

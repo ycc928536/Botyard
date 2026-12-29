@@ -4,6 +4,7 @@ import {
   cleanMemory, reviewMemory, addMemoryLine, deleteMemoryLine, loadMemoryView, pinMemoryLine, undoLastMemoryChange, type MemoryView
 } from "../utils/botMemoryOps";
 import { UndoIcon, XIcon } from "./Icons";
+import "./botMemoryEditor.css";
 
 const opLabels: Record<string, string> = { cleanup:"批量整理", add: "新增", remove: "删除", pin: "置顶" };
 

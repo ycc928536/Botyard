@@ -1,0 +1,148 @@
+.right-panel {
+  position: relative;
+  flex: none;
+  width: min(var(--pane-width, clamp(320px, 32vw, 420px)), 100% - 320px);
+  height: 100%;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-bg);
+  color: var(--text-primary);
+  container: tools / inline-size;
+}
+/* A narrow window hides the conversation behind the panel instead of squeezing both. */
+@container chat (width < 708px) {
+  .right-panel { width: 100%; }
+  .chat-layout > .thread-view:has(+ .right-panel:not([hidden])) { display: none; }
+  .pane-divider.right { display: none; }
+}
+.chat-layout > .thread-view:has(+ .right-panel:not([hidden])) { --column-gutter: clamp(10px, 1.25vw, 18px); }
+.right-panel-body > :is(.file-editor-panel, .file-preview-panel, .run-details-panel.inspector, .tool-changes) {
+  position: static;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  border: 0;
+  box-shadow: none;
+  animation: none;
+}
+@container tools (width < 600px) {
+  .right-panel-body .file-editor-body { flex-direction: column; }
+  .right-panel-body .file-tree { width: 100%; flex: 1; border: 0; }
+  .right-panel-body .file-editor-body[data-file=true] .file-tree { flex: none; max-height: 35%; border-bottom: 1px solid var(--border-color); }
+}
+/* An author `display` rule otherwise beats the UA stylesheet's [hidden] rule. */
+.right-panel[hidden] {
+  display: none;
+}
+.right-panel-bar {
+  height: 44px;
+  flex: none;
+  padding: 0 8px 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-bottom: 1px solid var(--border-color);
+}
+.right-panel-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+}
+.right-panel-tabs button[role="tab"] {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.right-panel-tabs button[role="tab"]:hover { background: var(--surface-hover); }
+.right-panel-tabs button[role="tab"][aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-color);
+  font-weight: var(--fw-600);
+}
+.right-panel-badge {
+  font-size: 11px;
+  font-weight: var(--fw-600);
+  color: var(--accent-color);
+}
+.right-panel-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  padding: 0 10px 0 6px;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.right-panel-back:hover { background: var(--surface-hover); color: var(--text-primary); }
+.right-panel-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: var(--fw-600);
+}
+.right-panel-close {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  margin-left: auto;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  color: var(--text-secondary);
+}
+.right-panel-close:hover { background: var(--surface-hover); color: var(--text-primary); }
+.right-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.file-tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 10px;
+  gap: 5px;
+  color: var(--text-secondary);
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: var(--fw-500);
+}
+.file-tree-toggle:hover { background: var(--surface-hover); }
+.tool-empty { height: 100%; display: grid; place-content: center; justify-items: center; gap: 12px; color: var(--text-muted); font-size: 13px; }
+.right-panel-body .file-tree { min-width: 0; width: 32%; }
+.file-tree-toggle { display: none; }
+@container tools (width < 600px) {
+  .file-editor-body[data-file=true][data-tree=false] .file-tree { display: none; }
+  .file-editor-body[data-file=false] .file-editor-main:not(:has(.file-editor-error)) { display: none; }
+  .file-tree-toggle { display: inline-flex; padding: 0 6px; }
+}
+.right-panel-bar button { border: 0; background: transparent; }
+.right-panel-tabs button[role="tab"] { padding-inline: clamp(5px, 2cqw, 10px); }
+.right-panel-body { min-width: 0; }
+
+.right-panel-tabs { scrollbar-width: thin; overscroll-behavior-inline: contain; }
+.right-panel-tabs button[role=tab] { flex: none; }
+@container tools (width < 410px) {
+  .right-panel-bar { padding-inline: 5px; gap: 1px; }
+  .right-panel-tabs button[role=tab] { padding-inline: 5px; gap: 3px; font-size: 12px; }
+}
+.right-panel-body .tool-empty { color: var(--text-secondary); line-height: 1.65; text-align: center; padding: 28px 18px; }

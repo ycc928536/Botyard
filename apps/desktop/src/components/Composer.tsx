@@ -1,14 +1,45 @@
 import { useSkillSuggestions, type SkillContext } from "./useSkillSuggestions";
 import "./composer.css";
 import { BotAvatar } from "./BotAvatar";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ClipboardEvent, FormEvent, KeyboardEvent } from "react";
+import { FileTypeIcon } from "./FileTypeIcon";
+import { EffortMenu, ModelMenu, type ModelChoices } from "./ModelMenu";
+import type { Runtime } from "../types/app";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ArrowUpIcon, CheckIcon, ChevronDownIcon, FileIcon, FolderIcon, PaperclipIcon, ShieldIcon, XIcon } from "./Icons";
 import { fileNameFromPath } from "../utils/misc";
+import { isTauriRuntime } from "../utils/botStore";
+import { searchWorkspaceFiles } from "../utils/workspaceFiles";
+import { loadPromptTemplates } from "../utils/promptTemplates";
 import { imageFilesFromClipboard, savePastedImage } from "../services/attachments";
 import { PERMISSION_MODE_OPTIONS } from "../constants";
 import type { PermissionMode } from "@app/protocol";
+
+function fitDraft(input: HTMLTextAreaElement, expanded = false) {
+  if (expanded) {
+    input.style.height = "";
+    input.style.overflowY = "auto";
+    return;
+  }
+  input.style.overflowY = "hidden";
+  input.style.height = "auto";
+  const border = input.offsetHeight - input.clientHeight;
+  input.style.height = Math.ceil(input.scrollHeight) + border + "px";
+  if (input.scrollHeight > input.clientHeight) input.style.overflowY = "auto";
+}
+
+function decodeDroppedFileUri(uri: string): string | undefined {
+  const trimmed = uri.trim();
+  if (!trimmed.startsWith("file://")) return undefined;
+  try {
+    return decodeURIComponent(trimmed.replace(/^file:\/\//, ""));
+  } catch {
+    return trimmed.replace(/^file:\/\//, "");
+  }
+}
+
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|bmp|heic|svg)$/i;
 
 function parentHint(reference: string) {
   const parts = reference.replace(/\/+$/, "").split("/").filter(Boolean);
@@ -18,11 +49,20 @@ function parentHint(reference: string) {
 
 type ComposerProps = {
   skillContext?: SkillContext;
+  /** Workspace directory used for `@` fuzzy file search. */
+  cwd?: string;
   value: string;
   contextReferences: string[];
   disabled?: boolean;
   modelLabel: string;
   modelDetail?: string;
+  runtime?: Runtime;
+  effort?: string;
+  effortMaxKey?: "max" | "xhigh";
+  onEffortChange?: (effort: string) => void;
+  /** The models of the endpoint in use, to switch without opening the dialog. */
+  contextIndicator?: React.ReactNode;
+  modelChoices?: ModelChoices;
   members?: {id:string; name:string; emoji?:string; lead:boolean}[];
   chatOnly?: boolean;
   projectPicker?: React.ReactNode;
@@ -33,9 +73,11 @@ type ComposerProps = {
   onChange: (value: string) => void;
   onAddContext: (reference: string) => void;
   onRemoveContext: (reference: string) => void;
-  onOpenModelSwitch: () => void;
+  onOpenModelSwitch: (anchor?: HTMLElement | null) => void;
   onPermissionModeChange: (value: PermissionMode) => void;
   onSubmit: (interrupt?: boolean) => void;
+  /** Predicted next user prompt shown inline as Claude-style ghost text (Tab to accept). */
+  ghostSuggestion?: string;
   queueEnabled?: boolean;
   steerEnabled?: boolean;
   stopLabel?: string;
@@ -43,23 +85,29 @@ type ComposerProps = {
 };
 
 export function Composer({
+  cwd,
   value,
   contextReferences,
   disabled = false,
   modelLabel,
-  modelDetail, members = [], skillContext,
+  modelDetail, runtime, effort = "", effortMaxKey = "max", onEffortChange, modelChoices, contextIndicator, members = [], skillContext,
   chatOnly, projectPicker, contextButton, permissionMode, livePermission,
   onChange,
   onAddContext,
   onRemoveContext,
   onOpenModelSwitch,
   onPermissionModeChange,
-  onSubmit, queueEnabled, steerEnabled,
+  onSubmit, ghostSuggestion, queueEnabled, steerEnabled,
   stopLabel = "停止生成", onStop
 }: ComposerProps) {
   const [isPermissionMenuOpen, setIsPermissionMenuOpen] = useState(false);
   const [isContextDialogOpen, setIsContextDialogOpen] = useState(false);
   const [isContextMenuOpen, setIsContextMenuOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [fileMatches, setFileMatches] = useState<string[]>([]);
+  const dragDepth = useRef(0);
+  const formRef = useRef<HTMLFormElement>(null);
   const contextMenu = useRef<HTMLDivElement>(null);
   const folderReferences = useRef(new Set<string>());
   const [contextReference, setContextReference] = useState("");
@@ -72,14 +120,87 @@ export function Composer({
   const [caret, setCaret] = useState(-1);
   const [choice, setChoice] = useState(0);
   const match = caret < 0 ? null : /(?:^|[\s，。！？、,;；:：])[@＠]([^\s@＠]*)$/u.exec(value.slice(0,caret));
-  const slash = skillContext && caret >= 1 && caret === value.length ? /^\/([^\s/]*)$/.exec(value) : null;
-  const skills = useSkillSuggestions(skillContext, !!slash);
-  const suggestions = slash ? skills.options.filter(item =>
-    (item.name + " " + item.description).toLowerCase().includes(slash[1]!.toLowerCase())) : match ? members.filter(m => m.name.toLowerCase().includes(match[1]!.toLowerCase())) : [];
+  const slash = caret >= 1 && caret === value.length ? /^\/([^\s/]*)$/.exec(value) : null;
+  const skills = useSkillSuggestions(skillContext, !!(slash && skillContext));
+  const fileSearchQuery = !slash && match && cwd && !chatOnly ? match[1]! : null;
+  const promptTemplates = useMemo(() => (slash ? loadPromptTemplates() : []), [slash]);
+
+  useEffect(() => {
+    if (fileSearchQuery === null || !cwd) {
+      setFileMatches([]);
+      return;
+    }
+    let stale = false;
+    const timer = window.setTimeout(() => {
+      void searchWorkspaceFiles(cwd, fileSearchQuery, 14).then(results => {
+        if (!stale) setFileMatches(results);
+      });
+    }, fileSearchQuery ? 60 : 0);
+    return () => {
+      stale = true;
+      window.clearTimeout(timer);
+    };
+  }, [cwd, fileSearchQuery]);
+
+  type SuggestionItem =
+    | { kind: "skill"; id: string; name: string; description: string }
+    | { kind: "prompt"; id: string; name: string; description: string; content: string }
+    | { kind: "member"; id: string; name: string; emoji?: string; lead: boolean }
+    | { kind: "file"; id: string; name: string; path: string };
+
+  const suggestions = useMemo<SuggestionItem[]>(() => {
+    if (slash) {
+      const needle = slash[1]!.toLowerCase();
+      const skillItems: SuggestionItem[] = skillContext
+        ? skills.options
+          .filter(item => (item.name + " " + item.description).toLowerCase().includes(needle))
+          .map(item => ({ kind: "skill", id: item.id, name: item.name, description: item.description }))
+        : [];
+      const promptItems: SuggestionItem[] = promptTemplates
+        .filter(item => (item.command + " " + item.title + " " + item.content).toLowerCase().includes(needle))
+        .map(item => ({ kind: "prompt", id: item.id, name: item.command, description: item.title, content: item.content }));
+      return [...promptItems, ...skillItems];
+    }
+    if (!match) return [];
+    const memberItems: SuggestionItem[] = members
+      .filter(m => m.name.toLowerCase().includes(match[1]!.toLowerCase()))
+      .map(m => ({ kind: "member", id: m.id, name: m.name, emoji: m.emoji, lead: m.lead }));
+    const fileItems: SuggestionItem[] = fileSearchQuery !== null
+      ? fileMatches.map(path => ({ kind: "file", id: `file:${path}`, name: path, path }))
+      : [];
+    return [...memberItems, ...fileItems];
+  }, [slash, skillContext, skills.options, promptTemplates, match, members, fileSearchQuery, fileMatches]);
+
   const selected = choice < suggestions.length ? choice : 0;
-  function mention(name:string) {
+
+  function pickSuggestion(item: SuggestionItem) {
     if (!match && !slash) return;
-    const next = slash ? "/" + name + " " : value.slice(0, caret-match![1]!.length-1) + "@" + name + " ";
+    if (item.kind === "prompt") {
+      const nextValue = item.content;
+      onChange(nextValue);
+      setCaret(-1);
+      requestAnimationFrame(() => {
+        editor.current?.focus();
+        editor.current?.setSelectionRange(nextValue.length, nextValue.length);
+      });
+      return;
+    }
+    if (item.kind === "file") {
+      onAddContext(item.path);
+      const tokenStart = caret - match![1]!.length - 1;
+      const before = value.slice(0, tokenStart);
+      const after = value.slice(caret);
+      const nextValue = (before + after.replace(/^\s/, "")).replace(/\s{2,}$/, " ");
+      onChange(nextValue);
+      setCaret(-1);
+      requestAnimationFrame(() => {
+        editor.current?.focus();
+        const pos = Math.min(tokenStart, nextValue.length);
+        editor.current?.setSelectionRange(pos, pos);
+      });
+      return;
+    }
+    const next = slash ? "/" + item.name + " " : value.slice(0, caret - match![1]!.length - 1) + "@" + item.name + " ";
     onChange(next + value.slice(caret).replace(/^ /, ""));
     setCaret(-1);
     requestAnimationFrame(() => {
@@ -91,15 +212,70 @@ export function Composer({
   const trigger = useRef<HTMLButtonElement>(null);
 
   useLayoutEffect(() => {
+    if (editor.current) fitDraft(editor.current, expanded);
+  }, [value, expanded]);
+
+  useLayoutEffect(() => {
     const input = editor.current;
     if (!input) return;
-    input.style.overflowY = "hidden";
-    input.style.height = "auto";
-    const border = input.offsetHeight - input.clientHeight;
-    input.style.height = Math.ceil(input.scrollHeight) + border + "px";
-    // Only once CSS max-height clips the content is there anything to scroll.
-    if (input.scrollHeight > input.clientHeight) input.style.overflowY = "auto";
-  }, [value]);
+    const resize = () => fitDraft(input, expanded);
+    // Observe the form width, not the textarea height that we change ourselves.
+    let width = input.clientWidth;
+    const observer = typeof ResizeObserver !== "undefined" && new ResizeObserver(() => {
+      if (width === input.clientWidth) return;
+      width = input.clientWidth;
+      resize();
+    });
+    if (observer && input.form) observer.observe(input.form);
+    window.addEventListener("resize", resize);
+    return () => {
+      if (observer) observer.disconnect();
+      window.removeEventListener("resize", resize);
+    };
+  }, [expanded]);
+
+  // Native Tauri drag-and-drop gives full filesystem paths from Finder.
+  useEffect(() => {
+    if (!isTauriRuntime() || disabled) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/webview")
+      .then(({ getCurrentWebview }) => getCurrentWebview().onDragDropEvent((event) => {
+        if (!active) return;
+        const payload = event.payload;
+        if (payload.type === "enter" || payload.type === "over") {
+          setDragging(true);
+        } else if (payload.type === "leave") {
+          setDragging(false);
+        } else if (payload.type === "drop") {
+          setDragging(false);
+          const rect = formRef.current?.getBoundingClientRect();
+          if (rect && payload.position) {
+            const scale = window.devicePixelRatio || 1;
+            const x = payload.position.x / scale;
+            const y = payload.position.y / scale;
+            // Allow dropping anywhere on the active composer or conversation pane if visible.
+            const overOtherSplit = document.querySelectorAll("form.composer").length > 1
+              && (x < rect.left - 24 || x > rect.right + 24 || y < rect.top - 220 || y > rect.bottom + 40);
+            if (overOtherSplit) return;
+          }
+          for (const droppedPath of payload.paths ?? []) {
+            if (!droppedPath) continue;
+            if (chatOnly && !IMAGE_EXT_RE.test(droppedPath)) continue;
+            onAddContext(droppedPath);
+          }
+        }
+      }))
+      .then(stop => {
+        if (active) unlisten = stop;
+        else stop();
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [chatOnly, disabled, onAddContext]);
 
   useEffect(() => {
     if (permissionLocked) setIsPermissionMenuOpen(false);
@@ -146,7 +322,15 @@ export function Composer({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (slash && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing &&
+    if ((event.key === "Tab" || event.key === "ArrowRight") && !value && ghostSuggestion && !disabled && !onStop && !event.shiftKey) {
+      event.preventDefault();
+      onChange(ghostSuggestion);
+      requestAnimationFrame(() => {
+        editor.current?.setSelectionRange(ghostSuggestion.length, ghostSuggestion.length);
+      });
+      return;
+    }
+    if (slash && skillContext && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing &&
         (!slash[1] || skills.loading) && !suggestions.length) {
       event.preventDefault();
       return;
@@ -166,7 +350,13 @@ export function Composer({
         const index = (selected + (event.key === "ArrowDown" ? 1 : -1) + suggestions.length) % suggestions.length;
         setChoice(index);
         document.getElementById("member-option-" + index)?.scrollIntoView?.({block:"nearest"});
-      } else if (!event.repeat) mention(suggestions[selected]!.name);
+      } else if (!event.repeat) pickSuggestion(suggestions[selected]!);
+      return;
+    }
+    if (expanded && event.key === "Escape" && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      event.stopPropagation();
+      setExpanded(false);
       return;
     }
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
@@ -230,6 +420,58 @@ export function Composer({
     }
   }
 
+  function handleDragEnter(event: DragEvent<HTMLFormElement>) {
+    if (disabled) return;
+    event.preventDefault();
+    dragDepth.current += 1;
+    setDragging(true);
+  }
+
+  function handleDragOver(event: DragEvent<HTMLFormElement>) {
+    if (disabled) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLFormElement>) {
+    if (disabled) return;
+    event.preventDefault();
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDragging(false);
+  }
+
+  function handleDrop(event: DragEvent<HTMLFormElement>) {
+    if (disabled) return;
+    event.preventDefault();
+    dragDepth.current = 0;
+    setDragging(false);
+    const dt = event.dataTransfer;
+    if (!dt) return;
+    const files = Array.from(dt.files ?? []);
+    let handled = false;
+    for (const file of files) {
+      if (file.type.startsWith("image/")) {
+        handled = true;
+        savePastedImage(file, { chatOnly })
+          .then(onAddContext)
+          .catch(error => window.alert("图片添加失败：" + (error instanceof Error ? error.message : String(error))));
+        continue;
+      }
+      const nativePath = (file as File & { path?: string }).path;
+      if (!chatOnly && nativePath) {
+        handled = true;
+        onAddContext(nativePath);
+      }
+    }
+    if (!handled && !chatOnly) {
+      const uriList = dt.getData("text/uri-list");
+      for (const line of uriList.split(/\r?\n/)) {
+        const decoded = decodeDroppedFileUri(line);
+        if (decoded) onAddContext(decoded);
+      }
+    }
+  }
+
   function handleAddContext(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmedReference = contextReference.trim();
@@ -239,9 +481,22 @@ export function Composer({
     setIsContextDialogOpen(false);
   }
 
+  const activeGhost = !disabled && !onStop && !value && ghostSuggestion?.trim() ? ghostSuggestion.trim() : "";
+
   return (
     <>
-      <form className="composer" onSubmit={handleSubmit}>
+      <form
+        ref={formRef}
+        className="composer"
+        data-expanded={expanded || undefined}
+        data-dragging={dragging || undefined}
+        onSubmit={handleSubmit}
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        {dragging && <div className="composer-drop-banner" aria-live="polite">松开以添加到上下文</div>}
         {contextReferences.length > 0 ? (
           <div className="composer-context-list" aria-label="已添加上下文">
             {contextReferences.map((reference) => (
@@ -263,36 +518,51 @@ export function Composer({
             ))}
           </div>
         ) : null}
-        <textarea
-          ref={editor}
-          aria-label="任务输入"
-          title={onStop && steerEnabled ? "Enter 直接发送到当前运行中会话，⌘ / Ctrl + Enter 打断并发送" : onStop && queueEnabled ? "Enter 排队，⌘ / Ctrl + Enter 打断并发送" : onStop ? "Enter 打断当前回复并发送，Shift + Enter 换行" : "Enter 发送，Shift + Enter 换行"}
-          placeholder={chatOnly ? "输入消息，也可以粘贴图片" : skillContext ? "描述任务，输入 / 搜索技能，或添加文件作为上下文" : "描述任务、提出问题，或添加文件作为上下文"}
-          rows={1}
-          disabled={disabled}
-          value={value}
-          aria-controls={suggestions.length ? "group-mentions" : undefined}
-          aria-activedescendant={suggestions.length ? "member-option-" + selected : undefined}
-          onBlur={() => setCaret(-1)}
-          onSelect={e => setCaret(e.currentTarget.selectionStart)}
-          onChange={event => {
-            setCaret(event.target.selectionStart);
-            setChoice(0);
-            onChange(event.target.value);
-          }}
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-        />
-        {slash && !suggestions.length && <div className="group-mentions" role="status"><small>{skills.status}</small></div>}
-        {suggestions.length > 0 && <div className="group-mentions" role="listbox" id="group-mentions" aria-label={slash ? "技能" : "群成员"}>
-          {suggestions.map((member,i) => <button key={member.id} type="button" tabIndex={-1}
-            role="option" id={"member-option-"+i} aria-selected={i === selected}
-            onMouseDown={e => e.preventDefault()} onClick={() => mention(member.name)}>
-            {"description" in member ? <>
-              <strong>/{member.name}</strong><small className="skill-summary">{member.description}</small>
+        <div className="composer-editor-wrap">
+          {activeGhost && (
+            <div className="composer-ghost" aria-hidden="true">
+              <span className="composer-ghost-text">{activeGhost}</span>
+              <kbd className="composer-ghost-tab">Tab</kbd>
+            </div>
+          )}
+          <textarea
+            ref={editor}
+            aria-label="任务输入"
+            data-has-ghost={activeGhost ? "true" : undefined}
+            title={activeGhost ? `${activeGhost}（按 Tab 接受）` : onStop && steerEnabled ? "Enter 直接发送到当前运行中会话，⌘ / Ctrl + Enter 打断并发送" : onStop && queueEnabled ? "Enter 排队，⌘ / Ctrl + Enter 打断并发送" : onStop ? "Enter 打断当前回复并发送，Shift + Enter 换行" : "Enter 发送，Shift + Enter 换行"}
+            placeholder={chatOnly ? "输入消息，也可以粘贴图片" : skillContext ? "描述任务，输入 / 搜索技能，或添加文件作为上下文" : "描述任务、提出问题，或添加文件作为上下文"}
+            rows={1}
+            disabled={disabled}
+            value={value}
+            aria-controls={suggestions.length ? "group-mentions" : undefined}
+            aria-activedescendant={suggestions.length ? "member-option-" + selected : undefined}
+            onBlur={() => setCaret(-1)}
+            onSelect={e => setCaret(e.currentTarget.selectionStart)}
+            onChange={event => {
+              setCaret(event.target.selectionStart);
+              setChoice(0);
+              onChange(event.target.value);
+            }}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+          />
+        </div>
+        {slash && skillContext && !suggestions.length && <div className="group-mentions" role="status"><small>{skills.status}</small></div>}
+        {suggestions.length > 0 && <div className="group-mentions" role="listbox" id="group-mentions" aria-label={slash ? "技能" : members.length ? "群成员与文件" : "工作区文件"}>
+          {suggestions.map((item, i) => <button key={item.id} type="button" tabIndex={-1}
+            role="option" id={"member-option-" + i} aria-selected={i === selected}
+            onMouseDown={e => e.preventDefault()} onClick={() => pickSuggestion(item)}>
+            {item.kind === "skill" ? <>
+              <strong>/{item.name}</strong><small className="skill-summary">{item.description}</small>
+            </> : item.kind === "prompt" ? <>
+              <strong>/{item.name}</strong><small className="skill-summary">模板 · {item.description}</small>
+            </> : item.kind === "file" ? <>
+              <FileTypeIcon path={item.path} />
+              <strong>{fileNameFromPath(item.path)}</strong>
+              <small className="file-mention-dir">{parentHint(item.path) || item.path}</small>
             </> : <>
-              <BotAvatar name={member.name} emoji={member.emoji} />{member.name}
-              <small>{member.lead ? "协调员" : "成员"}</small>
+              <BotAvatar name={item.name} emoji={item.emoji} />{item.name}
+              <small>{item.lead ? "协调员" : "成员"}</small>
             </>}
           </button>)}
         </div>}
@@ -328,6 +598,12 @@ export function Composer({
               </div>
             )}
             {projectPicker}
+            <ModelMenu label={modelLabel} detail={modelDetail || modelLabel} runtime={runtime} choices={modelChoices} disabled={controlsLocked}
+              onOpenDialog={onOpenModelSwitch} onDone={() => editor.current?.focus()} />
+            {onEffortChange && (
+              <EffortMenu value={effort} maxKey={effortMaxKey} disabled={controlsLocked}
+                onChange={onEffortChange} onDone={() => editor.current?.focus()} />
+            )}
             {!chatOnly && (
               <div className="permission-picker" ref={picker} onKeyDown={navigatePermissions}>
                 <button
@@ -336,7 +612,7 @@ export function Composer({
                   aria-haspopup="menu"
                   aria-expanded={isPermissionMenuOpen}
                   aria-label={`权限模式 ${currentPermissionMode.label}`}
-                  className="approval-mode"
+                  className="approval-mode" title={currentPermissionMode.label} data-mode={currentPermissionMode.value}
                   disabled={permissionLocked}
                   onClick={() => setIsPermissionMenuOpen((isOpen) => !isOpen)}
                 >
@@ -367,22 +643,35 @@ export function Composer({
             )}
           </div>
           <div className="composer-right">
-            {onStop && !disabled && <span className="composer-hint">{steerEnabled ? "Enter 直接发送 · ⌘/Ctrl ↵ 打断" : queueEnabled ? "Enter 排队 · ⌘/Ctrl ↵ 打断" : "Enter 打断并发送"}</span>}
+            {onStop && !disabled && (
+              <span className="composer-hint">{steerEnabled ? "Enter 直接发送 · ⌘/Ctrl ↵ 打断" : queueEnabled ? "Enter 排队 · ⌘/Ctrl ↵ 打断" : "Enter 打断并发送"}</span>
+            )}
             {contextButton}
             {contextButton && <span className="composer-sep" aria-hidden="true" />}
             <button
               type="button"
-              aria-haspopup="dialog"
-              aria-label={`当前模型 ${modelLabel}`}
-              className="model-summary"
-              title={modelDetail || modelLabel}
-              disabled={controlsLocked}
-              onClick={onOpenModelSwitch}
+              className="composer-expand-btn"
+              aria-pressed={expanded}
+              aria-label={expanded ? "收起输入框" : "展开输入框"}
+              title={expanded ? "收起输入框 (Esc)" : "展开大编辑框"}
+              disabled={disabled}
+              onClick={() => {
+                setExpanded(value => !value);
+                requestAnimationFrame(() => editor.current?.focus());
+              }}
             >
-              <span>{modelDetail || modelLabel}</span>
-              <ChevronDownIcon size={12} />
+              {expanded ? (
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M6 10H2.5v3.5M6 10l-3.5 3.5M10 6h3.5V2.5M10 6l3.5-3.5" />
+                </svg>
+              ) : (
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9" />
+                </svg>
+              )}
             </button>
-            {onStop && queueEnabled && canSubmit && <button type="button" className="wb-launch" title="⌘ / Ctrl + Enter" onClick={()=>onSubmit(true)}>打断并发送</button>}
+            {contextIndicator}
+            {onStop && queueEnabled && canSubmit && <button type="button" className="wb-launch interrupt-send" title="打断并发送 (⌘ / Ctrl + Enter)" aria-label="打断并发送" onClick={()=>onSubmit(true)}><span>打断并发送</span></button>}
             {onStop && (
               <button key="stop" type="button" className="composer-stop" aria-label={stopLabel} title={stopLabel} onClick={onStop}>
                 <span aria-hidden="true" />
@@ -390,7 +679,7 @@ export function Composer({
             )}
             {(!onStop || canSubmit) && (
               <button key="send" type="submit" className="send-button" disabled={!canSubmit} aria-label={steerEnabled && onStop ? "直接发送" : queueEnabled && onStop ? "排队发送" : onStop ? "打断并发送" : "发送消息"} title={steerEnabled && onStop ? "直接发送到当前运行中会话 (Enter)" : queueEnabled && onStop ? "排队发送 (Enter)" : onStop ? "打断当前回复并发送 (Enter)" : "发送 (Enter)"}>
-                <ArrowUpIcon size={17} />
+                {onStop && queueEnabled ? <span>{steerEnabled ? "追加" : "排队"}</span> : <ArrowUpIcon size={17} />}
               </button>
             )}
           </div>
