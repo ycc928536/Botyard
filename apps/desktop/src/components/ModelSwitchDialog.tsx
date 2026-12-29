@@ -2,8 +2,9 @@ import { ModelReliability } from "./ModelReliability";
 import { ProfileModels, ProfileModelsField } from "./ProfileModels";
 import { useState, useEffect, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AgentPicker, CodexAgentIcon } from "./AgentPicker";
+import { AgentPicker, AgyAgentIcon, CodexAgentIcon } from "./AgentPicker";
 import { CheckIcon, ChevronDownIcon } from "./Icons";
+import { loadAgyModels, savedAgyModels, type AgyModel } from "../services/agyModels";
 import type { ModelProfile, RunSettings, RunSettingsUpdater, Runtime } from "../types/app";
 import {
   profileLabel, draftFromProfile, editProfile,
@@ -24,8 +25,10 @@ type ModelSwitchDialogProps = {
   codexModel?: string;
   codexDefault?: string;
   codexEffort?: string;
+  agyModel?: string;
   onRuntimeChange: (value: Runtime) => void;
   onCodexChange: (model: string, effort: string) => void;
+  onAgyChange: (model: string) => void;
   settings: RunSettings;
   disabled?: boolean;
   onChange: (updater: RunSettingsUpdater) => void;
@@ -41,6 +44,25 @@ const emptyNewProfile = {
   baseUrl: "",
   apiKey: ""
 };
+
+const AGY_STRENGTH_LABELS: Record<string, string> = { low: "低", medium: "中", high: "高", xhigh: "最高" };
+
+/** Collapses an agy model list into one row per base model, keeping only the strength variants it actually has. */
+function groupAgyModels(models: AgyModel[]) {
+  const groups = new Map<string, { baseName: string; variants: { strength: string; id: string; name: string }[] }>();
+  for (const m of models) {
+    const strength = /-(low|medium|high|xhigh)$/i.exec(m.id)?.[1].toLowerCase() ?? "";
+    const baseId = strength ? m.id.slice(0, -(strength.length + 1)) : m.id;
+    const baseName = m.name.replace(/\s*\((?:Low|Medium|High|XHigh)\)\s*$/i, "").trim() || baseId;
+    const group = groups.get(baseId) ?? { baseName, variants: [] };
+    group.variants.push({ strength, id: m.id, name: m.name });
+    groups.set(baseId, group);
+  }
+  const order = Object.keys(AGY_STRENGTH_LABELS);
+  return [...groups.entries()].map(([baseId, group]) => ({
+    baseId, ...group, variants: group.variants.sort((a, b) => order.indexOf(a.strength) - order.indexOf(b.strength))
+  }));
+}
 
 function profileHost(profile: Pick<ModelProfile, "baseUrl">) {
   const url = profile.baseUrl.trim();
@@ -60,6 +82,9 @@ export function ModelVendorIcon({ modelId }: { modelId: string }) {
   }
   if (id.includes("gpt") || id.includes("codex") || /^o[134](-|$)/.test(id)) {
     return <CodexAgentIcon />;
+  }
+  if (id.includes("gemini") || id.includes("agy")) {
+    return <AgyAgentIcon />;
   }
   if (id.includes("deepseek")) {
     return (
@@ -135,6 +160,10 @@ export function ModelSwitchDialog(props: ModelSwitchDialogProps) {
   const [model, setModel] = useState(props.codexModel || "");
   const [effort, setEffort] = useState(props.codexEffort || "");
   const [models, setModels] = useState<string[]>([]);
+  const [agyModel, setAgyModel] = useState(props.agyModel || "");
+  const [agyModels, setAgyModels] = useState(savedAgyModels);
+  const [agyLoading, setAgyLoading] = useState(false);
+  const [agyError, setAgyError] = useState<string>();
 
   useEffect(() => {
     setSearch("");
@@ -146,10 +175,28 @@ export function ModelSwitchDialog(props: ModelSwitchDialogProps) {
     void invoke<string[]>("codex_model_list").then(list => setModels(list || [])).catch(() => setModels([]));
   }, [page]);
 
+  // A model chosen earlier stays visible even when the list lacks it or has not arrived.
+  const agyGroups = groupAgyModels(!agyModel || agyModels.some(m => m.id === agyModel)
+    ? agyModels : [...agyModels, { id: agyModel, name: agyModel }]);
+
+  function refreshAgyModels() {
+    setAgyLoading(true);
+    setAgyError(undefined);
+    void loadAgyModels()
+      .then(list => { if (list.length) setAgyModels(list); setAgyLoading(false); })
+      .catch(error => { setAgyError(String(error)); setAgyLoading(false); });
+  }
+
+  useEffect(() => {
+    refreshAgyModels();
+  }, []);
+
   const sdk = page === "sdk";
+  const isAgy = page === "agy";
 
   function apply() {
     if (page === "codex") props.onCodexChange(model.trim(), effort);
+    else if (isAgy) props.onAgyChange(agyModel);
     props.onRuntimeChange(page);
     props.onApplied?.();
     onClose();
@@ -306,6 +353,12 @@ export function ModelSwitchDialog(props: ModelSwitchDialogProps) {
     : 0;
 
   const filteredCodexModels = needle ? models.filter(id => id.toLowerCase().includes(needle)) : models;
+  const filteredAgyGroups = needle
+    ? agyGroups.filter(group =>
+        group.baseName.toLowerCase().includes(needle) ||
+        group.baseId.toLowerCase().includes(needle) ||
+        group.variants.some(v => v.id.toLowerCase().includes(needle) || v.name.toLowerCase().includes(needle)))
+    : agyGroups;
 
   const popoverStyle = computePopoverStyle(anchorRect);
 
@@ -414,11 +467,11 @@ export function ModelSwitchDialog(props: ModelSwitchDialogProps) {
             ) : (
               <div className="msw-account-card msw-account-static">
                 <span className="msw-account-icon" aria-hidden="true">
-                  <CodexAgentIcon />
+                  {isAgy ? <AgyAgentIcon /> : <CodexAgentIcon />}
                 </span>
                 <span className="msw-account-info">
-                  <strong>本机账号 · Codex CLI</strong>
-                  <small>使用 Codex CLI 登录凭证</small>
+                  <strong>{isAgy ? "本机账号 · Antigravity" : "本机账号 · Codex CLI"}</strong>
+                  <small>{isAgy ? "使用 agy 自己的登录状态" : "使用 Codex CLI 登录凭证"}</small>
                 </span>
               </div>
             )}
@@ -488,6 +541,53 @@ export function ModelSwitchDialog(props: ModelSwitchDialogProps) {
                   <p className="msw-empty">没有匹配 “{search.trim()}” 的模型</p>
                 )}
               </div>
+            ) : isAgy ? (
+              <div className="msw-codex">
+                {agyLoading && agyModels.length === 0 && <p className="msw-notice" role="status">首次获取模型列表，约需十几秒。可以先用默认模型。</p>}
+                {agyError && agyModels.length === 0 && <p className="msw-notice">获取模型列表失败：{agyError} <button type="button" onClick={refreshAgyModels}>重试</button></p>}
+                {!agyLoading && !agyError && agyModels.length === 0 && <p className="msw-notice">Antigravity 没有返回可用模型。</p>}
+                <div className="msw-list" role="list">
+                  {(!needle || "沿用 agy 默认".includes(needle)) && (
+                    <div role="listitem" className="msw-agy-row" data-current={!agyModel || undefined}>
+                      <button type="button" className="msw-pick" aria-pressed={!agyModel} onClick={() => setAgyModel("")}>
+                        <span className="msw-vendor" aria-hidden="true"><AgyAgentIcon /></span>
+                        <span className="msw-text"><strong>沿用 agy 默认</strong></span>
+                        {!agyModel && <span className="msw-check" aria-hidden="true"><CheckIcon size={14} /></span>}
+                      </button>
+                    </div>
+                  )}
+                  {filteredAgyGroups.map(group => {
+                    const current = group.variants.some(variant => variant.id === agyModel);
+                    const usual = group.variants.find(variant => variant.strength === "medium") ?? group.variants[0];
+                    return (
+                      <div role="listitem" className="msw-agy-row" data-current={current || undefined} key={group.baseId}>
+                        <button type="button" className="msw-pick" aria-pressed={current} aria-label={group.baseName}
+                          onClick={() => { if (!current) setAgyModel(usual.id); }}>
+                          <span className="msw-vendor" aria-hidden="true"><ModelVendorIcon modelId={group.baseId || group.baseName} /></span>
+                          <span className="msw-text"><strong title={group.baseName}>{group.baseName}</strong></span>
+                          {current && group.variants.length <= 1 && <span className="msw-check" aria-hidden="true"><CheckIcon size={14} /></span>}
+                        </button>
+                        {group.variants.length > 1 && (
+                          <div className="msw-strengths" role="group" aria-label={`${group.baseName} 推理强度`}>
+                            {group.variants.map(variant => {
+                              const label = AGY_STRENGTH_LABELS[variant.strength] ?? "默认";
+                              return (
+                                <button type="button" key={variant.id} aria-pressed={agyModel === variant.id}
+                                  aria-label={`${group.baseName} ${label}`} title={variant.name} onClick={() => setAgyModel(variant.id)}>
+                                  {label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {needle && filteredAgyGroups.length === 0 && (
+                    <p className="msw-empty">没有匹配 “{search.trim()}” 的 Antigravity 模型</p>
+                  )}
+                </div>
+              </div>
             ) : (
               <div className="msw-codex">
                 <div className="msw-list">
@@ -517,7 +617,7 @@ export function ModelSwitchDialog(props: ModelSwitchDialogProps) {
             )}
           </div>
 
-          {!sdk && (
+          {!sdk && !isAgy && (
             <div className="msw-effort">
               <span id="msw-effort-label">推理强度</span>
               <div role="group" aria-labelledby="msw-effort-label">
@@ -531,7 +631,12 @@ export function ModelSwitchDialog(props: ModelSwitchDialogProps) {
             </div>
           )}
 
-          {!sdk ? (
+          {isAgy ? (
+            <footer className="msw-footer">
+              <small>点击确认后切换到 Antigravity</small>
+              <button type="button" className="primary" disabled={disabled} onClick={apply}>确认使用 Antigravity</button>
+            </footer>
+          ) : !sdk ? (
             <footer className="msw-footer">
               <small>点击确认后切换到 Codex CLI</small>
               <button type="button" className="primary" disabled={disabled} onClick={apply}>确认使用 Codex CLI</button>

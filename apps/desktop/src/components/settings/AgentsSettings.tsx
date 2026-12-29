@@ -7,6 +7,7 @@ import "./agentsSettings.css";
 
 const tools = [
   { id: "codex", name: "Codex CLI", note: "在终端运行 codex login，然后在输入框的模型菜单中选择 Codex。当前仅支持只读任务。" },
+  { id: "agy", name: "Antigravity", note: "安装 Antigravity 后，在终端运行 agy 登录，然后在输入框的模型菜单中选择 Antigravity。暂不支持群聊。" },
   { id: "claude", name: "Claude Code", note: "此处检测独立命令行工具。使用 Claude Agent SDK 时，请在模型设置中配置凭证或使用本机环境变量。" },
   { id: "gemini", name: "Gemini CLI", note: "仅检测安装状态，暂不支持在对话中运行。" }
 ];

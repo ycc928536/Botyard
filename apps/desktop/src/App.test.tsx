@@ -11,7 +11,7 @@ const styles = readFileSync("src/styles.css", "utf8");
 const { invokeMock, openDialogMock, listenHandlers } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
   openDialogMock: vi.fn(),
-  // Several hook instances (e.g. one useTerminalSession per terminal cwd) can
+  // Several hook instances (one useTerminalSession per terminal cwd, the agy bridge, ...) can
   // each call listen() for the same channel, exactly like the real Tauri event bus broadcasts
   // to every listener — so this tracks one handler list per channel, not just the last caller.
   listenHandlers: new Map<string, Array<(event: { payload: unknown }) => void>>()
@@ -3229,6 +3229,108 @@ describe("switching engine", () => {
     await user.click(screen.getByRole("button", { name: "关闭模型切换" }));
 
     expect(screen.queryByText(/开始新上下文/)).not.toBeInTheDocument();
+  });
+});
+
+describe("Antigravity engine", () => {
+  beforeEach(() => { invokeMock.mockReset(); invokeMock.mockResolvedValue(null); localStorage.clear(); });
+
+  it("refuses a group chat set to Antigravity and names the alternatives", async () => {
+    localStorage.setItem("codebench.workspaceState", JSON.stringify({
+      projects: [], activeThreadId: "g",
+      chats: [{ id: "g", title: "群聊", age: "刚刚", status: "active", runtime: "agy",
+        team: { name: "验证组", memberIds: ["qa"], coordinatorId: "qa", mode: "free", allowTemporary: false } }],
+      runStateByThread: {},
+    }));
+    const user = userEvent.setup();
+    render(<App agentClient={createStreamingClient([])} />);
+    await user.type(await screen.findByLabelText("任务输入"), "继续");
+    await user.click(screen.getByRole("button", { name: "发送消息" }));
+    expect(await screen.findByText("群聊暂不支持 Antigravity，请改用 Claude SDK 或 Codex。")).toBeInTheDocument();
+  });
+
+  it("starts Antigravity when a project chat using it opens, before any message", async () => {
+    localStorage.setItem("codebench.workspaceState", JSON.stringify({
+      projects: [{ id: "p", name: "项目", path: "/repo", expanded: true,
+        threads: [{ id: "t", title: "新对话", age: "刚刚", status: "active", runtime: "agy" }] }],
+      chats: [], activeThreadId: "t", runStateByThread: {},
+    }));
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    try {
+      invokeMock.mockImplementation(async (command: string) => {
+        if (command === "agy_start") throw new Error("未找到 agy");
+        return null;
+      });
+      render(<App agentClient={createStreamingClient([])} />);
+      await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("agy_start"));
+      // Failing to get a head start is not the user's problem yet.
+      expect(screen.queryByText(/未找到 agy/)).not.toBeInTheDocument();
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    }
+  });
+
+  it("runs a project chat through Antigravity and routes its approval to the agy client, not the SDK one", async () => {
+    localStorage.setItem("codebench.workspaceState", JSON.stringify({
+      agyModel: "example-model-high",
+      projects: [{ id: "p", name: "项目", path: "/repo", expanded: true,
+        threads: [{ id: "t", title: "新对话", age: "刚刚", status: "active", runtime: "agy" }] }],
+      chats: [], activeThreadId: "t", runStateByThread: {},
+    }));
+
+    let onEvent: ((event: { payload: { generation: number; line?: string; exit?: string } }) => void) | undefined;
+    vi.mocked(listen).mockImplementationOnce(async (channel, handler) => {
+      if (channel === "agy://event") onEvent = handler as typeof onEvent;
+      return () => {};
+    });
+
+    const sent: string[] = [];
+    invokeMock.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "agy_start") return 7;
+      if (command === "agy_send") {
+        const { generation, line } = args as { generation: number; line: string };
+        sent.push(line);
+        const message = JSON.parse(line) as { id?: number | string; method?: string; params?: { cwd?: string; modelId?: string } };
+        if (typeof message.id !== "undefined" && typeof message.method === "string") {
+          queueMicrotask(() => {
+            if (message.method === "session/new") {
+              onEvent?.({ payload: { generation, line: JSON.stringify({ id: message.id, result: {
+                sessionId: "s1", models: { availableModels: [{ modelId: "example-model-high", name: "Example" }] }
+              } }) } });
+            } else if (message.method === "session/prompt") {
+              // The server asks for permission before the prompt itself ever resolves.
+              onEvent?.({ payload: { generation, line: JSON.stringify({
+                id: "perm-1", method: "session/request_permission",
+                params: { sessionId: "s1", toolCall: { kind: "execute", rawInput: { CommandLine: "ls" } },
+                  options: [{ kind: "allow_once", optionId: "allow-1" }, { kind: "reject_once", optionId: "reject-1" }] }
+              }) } });
+            } else {
+              onEvent?.({ payload: { generation, line: JSON.stringify({ id: message.id, result: {} }) } });
+            }
+          });
+        }
+        return null;
+      }
+      return null;
+    });
+
+    const user = userEvent.setup();
+    render(<App agentClient={createStreamingClient([])} />);
+    await user.type(screen.getByPlaceholderText("描述任务、提出问题，或添加文件作为上下文"), "看看代码");
+    await user.click(screen.getByRole("button", { name: "发送消息" }));
+
+    const parsed = () => sent.map(line => JSON.parse(line) as { method?: string; params?: { cwd?: string; modelId?: string } });
+    await waitFor(() => expect(parsed().some(m => m.method === "session/new")).toBe(true));
+    expect(parsed().find(m => m.method === "session/new")!.params!.cwd).toBe("/repo");
+    await waitFor(() => expect(parsed().some(m => m.method === "session/set_model")).toBe(true));
+    expect(parsed().find(m => m.method === "session/set_model")!.params!.modelId).toBe("example-model-high");
+
+    await user.click(await screen.findByRole("button", { name: "允许执行" }));
+
+    await waitFor(() => expect(sent.some(line => {
+      const message = JSON.parse(line) as { id?: unknown; result?: { outcome?: { optionId?: string } } };
+      return message.id === "perm-1" && message.result?.outcome?.optionId === "allow-1";
+    })).toBe(true));
   });
 });
 

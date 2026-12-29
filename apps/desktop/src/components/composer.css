@@ -25,6 +25,7 @@ form.composer::after {
 
 .thread-view[data-runtime="sdk"] form.composer::after { --composer-ring: #d97757; }
 .thread-view[data-runtime="codex"] form.composer::after { --composer-ring: #0ea5e9; }
+.thread-view[data-runtime="agy"] form.composer::after { --composer-ring: #3186ff; }
 
 form.composer:has(.composer-stop)::after {
   opacity: 1;

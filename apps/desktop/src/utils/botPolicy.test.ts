@@ -27,6 +27,19 @@ it("never forwards SDK credentials to CLI or enables write access for a reader",
   expect(configured).toMatchObject({apiKey:undefined,model:"cli",permissionMode:"plan",mcpServers:{}});
   expect(()=>configureBotTurn(bot,input,settings,"codex",{})).toThrow("预算");
 });
+it("keeps a bot's own sdk/codex runtime unaffected by the thread defaulting to agy",()=>{
+  expect(botRuntime({...bot,policy:{runtime:"codex"}},"agy")).toBe("codex");
+  expect(botRuntime({...bot,policy:{runtime:"sdk"}},"agy")).toBe("sdk");
+  expect(botRuntime({...bot,policy:{}},"agy")).toBe("agy");
+});
+it("configures an agy turn like codex but without effort, using the agy model default",()=>{
+  const agyBot = {...bot,policy:{...bot.policy,usd:undefined}};
+  const configured=configureBotTurn(agyBot,input,settings,"agy",{agyModel:"example-model-high"});
+  expect(configured).toMatchObject({apiKey:undefined,baseUrl:undefined,fallbackModel:undefined,
+    model:"example-model-high",effort:undefined,mcpServers:{},botHome:undefined});
+  expect(()=>configureBotTurn(agyBot,{...input,cwd:undefined},settings,"agy",{})).toThrow("关联项目");
+  expect(()=>configureBotTurn(bot,input,settings,"agy",{})).toThrow("预算");
+});
 it("deduplicates successful bot lessons and skips secrets",async()=>{
   const b = {...bot,id:"learning-test",policy:{learn:true}};
   await saveBot(b);

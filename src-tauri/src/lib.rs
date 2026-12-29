@@ -27,6 +27,7 @@ async fn save_chat_export(app: tauri::AppHandle, request: tauri::ipc::Request<'_
     Ok(true)
 }
 
+mod agy;
 mod mcp_probe;
 mod notifications;
 mod bots;
@@ -2084,6 +2085,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .manage(agent_cli::Runs::default())
+        .manage(agy::Agy::default())
         .manage(TerminalRuns::default())
         .setup(|app| {
             let handle = app.handle().clone();
@@ -2138,12 +2140,17 @@ pub fn run() {
             bots::save_bot,
             bots::delete_bot,
             bots::read_bot_file,
-            bots::write_bot_file
+            bots::write_bot_file,
+            agy::agy_start,
+            agy::agy_send,
+            agy::agy_stop,
+            agy::agy_model_list
         ])
         .build(tauri::generate_context!())
         .expect("failed to build tauri app")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                agy::stop_on_exit(app_handle);
                 if let Some(runs) = app_handle.try_state::<TerminalRuns>() {
                     kill_all_terminal_runs(&runs);
                 }

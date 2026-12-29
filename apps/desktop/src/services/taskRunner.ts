@@ -4,6 +4,7 @@ import type { TeamProgress } from "../components/TeamPanel";
 import type { createStreamControl } from "../utils/streamControl";
 import type { Assignment } from "../utils/team";
 import type { createCodexClient } from "./codexClient";
+import type { createAgyClient } from "./agyClient";
 import { botRuntime, configureBotTurn } from "../utils/botPolicy";
 import { learnOnSuccess, mergeDecisions } from "../utils/botLearning";
 import { beginCheckpoint, finishCheckpoint } from "./checkpoints";
@@ -17,7 +18,7 @@ import { prepareBundledTurn } from "../utils/bundledSkills";
 import { planChatHistory, summarizeChat } from "../utils/chatHistory";
 import { chatImages, IMAGE_HINT } from "../utils/chatImages";
 import { createStreamBatch } from "../utils/streamBatch";
-import { claudeTurnTokens, codexTurnTokens } from "../utils/usageTokens";
+import { agyTurnTokens, claudeTurnTokens, codexTurnTokens } from "../utils/usageTokens";
 import { unknownErrorMessage, type AgentClient, type AgentEvent } from "./agentClient";
 import { loadGitChangeMarks, loadGitDiffSummary } from "./gitDiff";
 import { createMessage } from "../utils/transcript";
@@ -40,6 +41,7 @@ export type TaskRunnerDeps = {
   streamControlRef: Ref<ReturnType<typeof createStreamControl>>;
   clientRef: Ref<AgentClient>;
   codexRef: Ref<ReturnType<typeof createCodexClient>>;
+  agyRef: Ref<ReturnType<typeof createAgyClient>>;
   /** Group plans waiting for, or already given, the user's approval; keyed by task. */
   plans: Ref<Map<string, Assignment[]>>;
   liveRequests: Ref<Map<string, { permissionMode?: PermissionMode }>>;
@@ -70,7 +72,7 @@ function withImageHint(event: AgentEvent): AgentEvent {
 /** Runs one queued task from start to settlement, writing its progress into the workspace state. */
 export async function runTask(deps: TaskRunnerDeps, taskRunId: string): Promise<void> {
   const {
-    workspaceStateRef, runSettingsRef, streamControlRef, clientRef, codexRef, plans, liveRequests, lastEventAt,
+    workspaceStateRef, runSettingsRef, streamControlRef, clientRef, codexRef, agyRef, plans, liveRequests, lastEventAt,
     emptyRunState, setWorkspaceState, setStreamPhaseByThread, setProgress, updateRunStateFor, waitForTaskSave, onSettled
   } = deps;
   const taskRun = workspaceStateRef.current.taskRunsById[taskRunId];
@@ -124,9 +126,12 @@ export async function runTask(deps: TaskRunnerDeps, taskRunId: string): Promise<
     if (direct && submittedCwd !== state.projects.find(item => !item.archived && item.id === direct.projectId)?.path) {
       throw new Error("关联项目已变化，请重新发送。");
     }
+    if (thread.team && thread.runtime === "agy") {
+      throw new Error("群聊暂不支持 Antigravity，请改用 Claude SDK 或 Codex。");
+    }
 
     const engine = botRuntime(bot, thread.runtime);
-    const client = engine === "codex" ? codexRef.current : clientRef.current;
+    const client = engine === "codex" ? codexRef.current : engine === "agy" ? agyRef.current : clientRef.current;
     const transcript = workspaceStateRef.current.runStateByThread[submittedThreadId]?.transcript ?? [];
     const resuming=!!taskRun.resumedFrom;
     const includeHistory = resuming || chatOnly || !!bot?.policy || (!sessionId && transcript.some(item => item.tone==="subtle" && (item.text==="运行已取消。" || item.text.startsWith("备用配置 · "))));
@@ -195,6 +200,7 @@ export async function runTask(deps: TaskRunnerDeps, taskRunId: string): Promise<
       ...(skills?.bundledSkills ? { bundledSkills: skills.bundledSkills } : {}),
       ...(skills?.skills ? { skills: skills.skills } : {}),
       ...(engine==="codex" && !thread.team ? {model:state.codexModel || undefined,effort:state.codexEffort || undefined,workspaceMode:thread.workspaceMode} : {}),
+      ...(engine==="agy" && !thread.team ? {model:state.agyModel || undefined,workspaceMode:thread.workspaceMode} : {}),
       ...(shouldContinueSession({sessionId,team:!!thread.team,policy:!!bot?.policy}) ? {} : {continue:undefined}),
       ...(resuming ? {continue:false,resumeSessionAt:undefined,forkSession:false} : {}),
       ...(thread.comparison ? {permissionMode:"plan" as const, tools:[], allowedTools:[], mcpServers:{}, sdkOptions:undefined} : {})
@@ -204,19 +210,21 @@ export async function runTask(deps: TaskRunnerDeps, taskRunId: string): Promise<
     plans.current.delete(taskRunId);
     const turnMeta = !chatOnly && thread.runtime === "codex"
       ? (state.codexEffort ? { effort: state.codexEffort } : undefined)
-      : (profile.name.trim() || settings.effort.trim()
-        ? {
-          ...(profile.name.trim() && profile.baseUrl.trim() ? { profile: profile.name.trim() } : {}),
-          ...(settings.effort.trim() ? { effort: settings.effort.trim() } : {})
-        }
-        : undefined);
+      : !chatOnly && thread.runtime === "agy"
+        ? (state.agyModel ? { profile: state.agyModel } : undefined)
+        : (profile.name.trim() || settings.effort.trim()
+          ? {
+            ...(profile.name.trim() && profile.baseUrl.trim() ? { profile: profile.name.trim() } : {}),
+            ...(settings.effort.trim() ? { effort: settings.effort.trim() } : {})
+          }
+          : undefined);
     const batch = createStreamBatch(reduce => {
       if (streamControlRef.current.isCancelled(submittedThreadId)) return;
       setWorkspaceState(current => ({ ...current, runStateByThread: {
         ...current.runStateByThread,
         [submittedThreadId]: reduce(current.runStateByThread[submittedThreadId] ?? emptyRunState)
       }}));
-    }, bot?.name ?? (!chatOnly && thread.runtime === "codex" ? "Codex" : profile.baseUrl.trim() ? modelLabel(settings) : "Claude"), bot?.id, turnMeta);
+    }, bot?.name ?? (!chatOnly && thread.runtime === "codex" ? "Codex" : !chatOnly && thread.runtime === "agy" ? "Antigravity" : profile.baseUrl.trim() ? modelLabel(settings) : "Claude"), bot?.id, turnMeta);
     let checkpoint: string | undefined;
     const recordCheckpoint = (patch: Partial<TaskRun>) => setWorkspaceState(s=>({
       ...s,taskRunsById:{...s.taskRunsById,[taskRunId]:{...s.taskRunsById[taskRunId],...patch}}
@@ -369,6 +377,7 @@ export async function runTask(deps: TaskRunnerDeps, taskRunId: string): Promise<
           // the snapshot the run itself just saved, continuing within the same query.
           const freshRequest = firstResultForThisKeyThisRun && (turnWentThroughBackup || !single.sessionId || codexSessionSwitched);
           const delta = engine === "codex" ? codexTurnTokens(sessionKey, shown.usage, freshRequest)
+            : engine === "agy" ? agyTurnTokens(shown.usage)
             : claudeTurnTokens(sessionKey, shown.modelUsage, freshRequest);
           if (delta === undefined) turnTokensUnknown = true;
           else turnTokensSoFar += delta;

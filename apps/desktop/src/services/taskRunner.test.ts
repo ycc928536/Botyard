@@ -45,6 +45,7 @@ function harness(thread: ThreadItem, client: AgentClient, project: { id: string;
     streamControlRef: { current: streamControl },
     clientRef: { current: client },
     codexRef: { current: client },
+    agyRef: { current: client },
     plans: { current: new Map() },
     liveRequests: { current: new Map() },
     lastEventAt: { current: new Map() },

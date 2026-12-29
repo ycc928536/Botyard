@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { Runtime } from "../types/app";
-import { ClaudeAgentIcon, CodexAgentIcon } from "./AgentPicker";
+import { AgyAgentIcon, ClaudeAgentIcon, CodexAgentIcon } from "./AgentPicker";
 import { CheckIcon, ChevronDownIcon } from "./Icons";
 
 export type ModelChoices = { source: string; current: string; models: string[]; onSelect: (model: string) => void };
@@ -16,6 +16,7 @@ function shortModel(detail: string) {
 
 function RuntimeDot({ runtime }: { runtime?: Runtime }) {
   if (runtime === "codex") return <CodexAgentIcon />;
+  if (runtime === "agy") return <AgyAgentIcon />;
   if (runtime === "sdk") return <ClaudeAgentIcon />;
   return null;
 }

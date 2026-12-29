@@ -4,7 +4,7 @@ import type { PermissionMode } from "@app/protocol";
 
 export type ApprovalState = "pending" | "approved" | "reverted";
 
-export type Runtime = "sdk" | "codex";
+export type Runtime = "sdk" | "codex" | "agy";
 
 export type RunStatus = "idle" | "queued" | "running" | "complete" | "error" | "cancelled";
 
@@ -294,6 +294,7 @@ export type WorkspaceState = {
   outbox?: Record<string,{prompt:string; cwd?:string}[]>;
   codexModel?: string;
   codexEffort?: string;
+  agyModel?: string;
   chats?: ThreadItem[];
   projects: Project[];
   activeThreadId: string;

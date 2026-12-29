@@ -19,6 +19,8 @@ import { useWorkbenchShortcuts } from "./components/settings/ShortcutSettings";
 import { useColorMode } from "./hooks/useColorMode";
 
 import { createCodexClient } from "./services/codexClient";
+import { createAgyClient } from "./services/agyClient";
+import { loadAgyModels } from "./services/agyModels";
 import { TeamDialog } from "./components/TeamDialog";
 import { TeamPanel, type TeamProgress } from "./components/TeamPanel";
 import type { Assignment, Team } from "./utils/team";
@@ -102,6 +104,7 @@ type AppProps = {
 export function App({ agentClient }: AppProps = {}) {
   const clientRef = useRef<AgentClient>(agentClient ?? createAgentClient());
   const codexRef = useRef(createCodexClient());
+  const agyRef = useRef(createAgyClient());
   const plans = useRef(new Map<string, Assignment[]>());
   const [progress, setProgress] = useState<Record<string, TeamProgress | undefined>>({});
   const saveProjectImmediately = useRef(false);
@@ -362,6 +365,7 @@ export function App({ agentClient }: AppProps = {}) {
   const runtime = botRuntime(activeBot, standalone ? "sdk" : activeThread.runtime);
   const selectedProfile = runSettings.modelProfiles.find(p => p.id === activeBot?.policy?.profileId) ?? activeModelProfile(runSettings);
   const displayModel = runtime === "codex" ? (activeBot?.policy?.codexModel || workspaceState.codexModel || "Codex")
+    : runtime === "agy" ? (workspaceState.agyModel || "Antigravity")
     : activeBot?.sdkModel || (activeBot?.policy?.profileId ? selectedProfile.name : modelLabel(runSettings));
   const activeProject = chat ? linked ?? { ...emptyProject, name: team ? "独立群聊" : "Bot 私聊" }
     : emptyWorkspace ? emptyProject : findProjectByThread(projects, activeThreadId);
@@ -406,6 +410,15 @@ export function App({ agentClient }: AppProps = {}) {
     if (!terminalDocked || !activeCwd) return;
     setTerminalCwds(current => current.includes(activeCwd) ? current : [...current, activeCwd]);
   }, [terminalDocked, activeCwd]);
+  // agy needs over ten seconds before its first answer: start while the user is still reading or typing.
+  const prepareAgyIn = workspaceReady && isTauriRuntime() && runtime === "agy" && !team ? activeCwd : undefined;
+  const hasDraft = !!drafts[activeThreadId];
+  useEffect(() => {
+    if (!prepareAgyIn) return;
+    void agyRef.current.prepare?.(prepareAgyIn);
+    // The model dialog reports a failure; here it is only a head start.
+    void loadAgyModels().catch(() => {});
+  }, [prepareAgyIn, activeThreadId, hasDraft]);
   const activeTaskRun = useMemo(() => Object.values(workspaceState.taskRunsById)
     .filter((taskRun) => taskRun.threadId === activeThreadId)
     .sort((left, right) => right.createdAt - left.createdAt)[0], [workspaceState.taskRunsById, activeThreadId]);
@@ -527,9 +540,10 @@ export function App({ agentClient }: AppProps = {}) {
         timestamp: task.completedAt ?? Date.now(),
         threadId: task.threadId,
         projectName: projectItem?.name ?? (threadItem?.team ? "群聊" : "未关联项目"),
-        engine: usageEngine === "codex" ? "Codex" : "Claude SDK",
+        engine: usageEngine === "codex" ? "Codex" : usageEngine === "agy" ? "Antigravity" : "Claude SDK",
         model: runSnapshot?.contextUsage?.model
           ?? (usageEngine === "codex" ? (workspaceState.codexModel || "Codex")
+            : usageEngine === "agy" ? (workspaceState.agyModel || "Antigravity")
             : activeModelProfile(runSettingsRef.current).model || "Claude"),
         durationMs: runSnapshot?.lastRun?.durationMs ?? (task.completedAt && task.startedAt ? Math.max(0, task.completedAt - task.startedAt) : 0),
         // lastRun.tokens is this turn's actual consumption; undefined means unknown — never
@@ -652,7 +666,7 @@ export function App({ agentClient }: AppProps = {}) {
   function executeTaskRun(taskRunId: string) {
     return runTask({
       peerRef: peer.ref,
-      workspaceStateRef, runSettingsRef, streamControlRef, clientRef, codexRef, plans, liveRequests, lastEventAt,
+      workspaceStateRef, runSettingsRef, streamControlRef, clientRef, codexRef, agyRef, plans, liveRequests, lastEventAt,
       emptyRunState, setWorkspaceState, setStreamPhaseByThread, setProgress, updateRunStateFor, waitForTaskSave,
       onSettled: id => {
         scheduledTaskRunIdsRef.current.delete(id);
@@ -917,7 +931,7 @@ export function App({ agentClient }: AppProps = {}) {
   }
 
   const outbox = workspaceState.outbox?.[activeThreadId] ?? [];
-  const permissionClient = runtime === "codex" ? codexRef.current : clientRef.current;
+  const permissionClient = runtime === "codex" ? codexRef.current : runtime === "agy" ? agyRef.current : clientRef.current;
   // Group, comparison and access-limited Bot runs keep the mode they were started with.
   const canSwitchPermission = runState.status === "running" && !team && !activeThread.comparison && !!activeCwd &&
     !activeBot?.noTools && !activeBot?.policy?.access &&
@@ -1092,7 +1106,7 @@ export function App({ agentClient }: AppProps = {}) {
         return {...current,[activeThreadId]:{...value,phase:"stopped",running:[],
           steps:value.steps.map(step=>step.startedAt && !step.finishedAt ? {...step,finishedAt:stoppedAt} : step)}};
       });
-      void Promise.all([codexRef.current.cancel?.(activeThreadId),clientRef.current.cancel?.(activeThreadId)])
+      void Promise.all([codexRef.current.cancel?.(activeThreadId),agyRef.current.cancel?.(activeThreadId),clientRef.current.cancel?.(activeThreadId)])
         .catch(error => console.warn("停止请求失败", error));
     }
     setStreamPhaseByThread((current) => ({ ...current, [activeThreadId]: "idle" }));
@@ -1429,8 +1443,9 @@ export function App({ agentClient }: AppProps = {}) {
 
     if (approvalId) {
       try {
+        const approveClient = approvalId.startsWith("agy:") ? agyRef.current : clientRef.current;
         await withTimeout(
-          clientRef.current.approve?.({
+          approveClient.approve?.({
             type: "approval_decision",
             approvalId,
             behavior
@@ -1884,6 +1899,7 @@ export function App({ agentClient }: AppProps = {}) {
   const lastPrompt = !busy && !waiting && activeTaskRun && runState.transcript.some((message, index) => index > boundaryIndex && message.tone === "user")
     ? createUserMessage(activeTaskRun.prompt) : undefined;
   const modelDetail = runtime === "codex" ? "Codex · " + (activeBot?.policy?.codexModel || workspaceState.codexModel || codexDefault || "默认")
+    : runtime === "agy" ? "Antigravity · " + (workspaceState.agyModel || "默认")
     : "SDK · " + (activeBot?.sdkModel || selectedProfile.model || displayModel);
   // Stable identities: with a new function each render, every keystroke and streamed batch would re-render all messages.
   const previousApprovalsRef = useRef<Set<string>>(new Set());
@@ -2092,10 +2108,14 @@ export function App({ agentClient }: AppProps = {}) {
   const splitProfile = runSettings.modelProfiles.find(p => p.id === splitBot?.policy?.profileId) ?? activeModelProfile(runSettings);
   const splitDisplayModel = splitRuntime === "codex"
     ? (splitBot?.policy?.codexModel || workspaceState.codexModel || "Codex")
-    : splitBot?.sdkModel || (splitBot?.policy?.profileId ? splitProfile.name : modelLabel(runSettings));
+    : splitRuntime === "agy"
+      ? (workspaceState.agyModel || "Antigravity")
+      : splitBot?.sdkModel || (splitBot?.policy?.profileId ? splitProfile.name : modelLabel(runSettings));
   const splitModelDetail = splitRuntime === "codex"
     ? "Codex · " + (splitBot?.policy?.codexModel || workspaceState.codexModel || codexDefault || "默认")
-    : "SDK · " + (splitBot?.sdkModel || splitProfile.model || splitDisplayModel);
+    : splitRuntime === "agy"
+      ? "Antigravity · " + (workspaceState.agyModel || "默认")
+      : "SDK · " + (splitBot?.sdkModel || splitProfile.model || splitDisplayModel);
 
   function toggleSplitView() {
     if (splitThread) {
@@ -2435,6 +2455,7 @@ export function App({ agentClient }: AppProps = {}) {
           {runState.status === "running" && !runState.pendingApprovalId ? (
             <RunProgress key={activeThreadId}
               thinking={(streamPhaseByThread[activeThreadId] ?? "idle") === "thinking"}
+              startingLabel={runtime === "agy" && !team && !runState.runStartedAt ? "正在启动 Antigravity…" : undefined}
               since={runState.runStartedAt}
               lastEventAt={() => lastEventAt.current.get(activeThreadId)}
               // Tools of an earlier, cancelled turn keep the status "running" in the transcript.
@@ -2485,8 +2506,10 @@ export function App({ agentClient }: AppProps = {}) {
             codexModel={workspaceState.codexModel}
             codexEffort={workspaceState.codexEffort}
             onCodexChange={(codexModel, codexEffort) => setWorkspaceState(s => ({ ...s, codexModel, codexEffort }))}
+            agyModel={workspaceState.agyModel}
+            onAgyChange={agyModel => setWorkspaceState(s => ({ ...s, agyModel }))}
             onRuntimeChange={value => {
-              if (value !== runtime) configureThread({ runtime: value }, value === "codex" ? "Codex CLI" : "Claude SDK");
+              if (value !== runtime) configureThread({ runtime: value }, value === "codex" ? "Codex CLI" : value === "agy" ? "Antigravity" : "Claude SDK");
             }}
             settings={runSettings}
             disabled={runState.status === "queued" || runState.status === "running"}

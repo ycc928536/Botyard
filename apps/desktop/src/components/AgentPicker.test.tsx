@@ -1,10 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentPicker } from "./AgentPicker";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+
+beforeEach(() => localStorage.removeItem("codebench.agyModels"));
 
 describe("AgentPicker", () => {
   it("offers installed Codex inside the model panel", async () => {
@@ -17,9 +19,23 @@ describe("AgentPicker", () => {
 
   it("keeps SDK available without a project", () => {
     render(<AgentPicker value="sdk" standalone disabled={false} onChange={vi.fn()}/>);
-    expect(screen.getAllByRole("button", { name: /需关联项目/ })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /需关联项目/ })).toHaveLength(2);
     screen.getAllByRole("button", { name: /需关联项目/ }).forEach(button => expect(button).toBeDisabled());
     expect(screen.getByRole("button", { name: "Claude SDK" })).toBeEnabled();
+  });
+
+  it("offers installed Antigravity inside the model panel", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(["codex", "agy"]);
+    const onChange = vi.fn();
+    render(<AgentPicker value="sdk" standalone={false} disabled={false} onChange={onChange}/>);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Antigravity" }));
+    expect(onChange).toHaveBeenCalledWith("agy");
+  });
+
+  it("disables Antigravity in a group chat with an explanatory note", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(["codex", "agy"]);
+    render(<AgentPicker value="sdk" standalone={false} team disabled={false} onChange={vi.fn()}/>);
+    expect(await screen.findByRole("button", { name: /群聊暂不支持/ })).toBeDisabled();
   });
 });
 
@@ -32,7 +48,7 @@ it("previews the Codex list and only changes runtime on confirmation", async () 
   const switchRuntime = vi.fn();
   const update = vi.fn();
   render(<ModelSwitchDialog settings={defaultRunSettings} runtime="sdk" standalone={false}
-    onRuntimeChange={switchRuntime} onCodexChange={update} onChange={vi.fn()} onClose={vi.fn()} onManage={vi.fn()} />);
+    onRuntimeChange={switchRuntime} onCodexChange={update} onAgyChange={vi.fn()} onChange={vi.fn()} onClose={vi.fn()} onManage={vi.fn()} />);
   await user.click(await screen.findByRole("button", { name:"Codex CLI" }));
   await user.click(await screen.findByRole("button", { name:"test-model" }));
   await user.click(screen.getByRole("button", { name:/高 high/ }));
@@ -40,6 +56,79 @@ it("previews the Codex list and only changes runtime on confirmation", async () 
   await user.click(screen.getByRole("button", { name:"确认使用 Codex CLI" }));
   expect(update).toHaveBeenCalledWith("test-model", "high");
   expect(switchRuntime).toHaveBeenCalledWith("codex");
+});
+
+it("groups agy's model strengths into one row and confirms the picked variant", async () => {
+  vi.mocked(invoke).mockImplementation(async command => {
+    if (command === "detect_agent_clis") return ["codex", "agy"];
+    if (command === "agy_model_list") return [
+      { id: "example-model-low", name: "Example Model (Low)" },
+      { id: "example-model-high", name: "Example Model (High)" }
+    ];
+    return [];
+  });
+  const user = userEvent.setup();
+  const switchRuntime = vi.fn();
+  const update = vi.fn();
+  render(<ModelSwitchDialog settings={defaultRunSettings} runtime="sdk" standalone={false}
+    onRuntimeChange={switchRuntime} onCodexChange={vi.fn()} onAgyChange={update} onChange={vi.fn()} onClose={vi.fn()} onManage={vi.fn()} />);
+  await user.click(await screen.findByRole("button", { name: "Antigravity" }));
+  expect(await screen.findByText("Example Model")).toBeInTheDocument();
+  expect(screen.queryByText("Example Model (High)")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Example Model 高" }));
+  await user.click(screen.getByRole("button", { name: "确认使用 Antigravity" }));
+  expect(update).toHaveBeenCalledWith("example-model-high");
+  expect(switchRuntime).toHaveBeenCalledWith("agy");
+});
+
+describe("agy models from last time", () => {
+  const save = (at: number) => localStorage.setItem("codebench.agyModels", JSON.stringify({ at, models: [
+    { id: "alpha-high", name: "Alpha (High)" }, { id: "alpha-xhigh", name: "Alpha (XHigh)" },
+    { id: "alpha-medium", name: "Alpha (Medium)" }, { id: "alpha-low", name: "Alpha (Low)" }, { id: "solo", name: "Solo Model" }
+  ] }));
+  function open(agyModel?: string) {
+    const onAgyChange = vi.fn();
+    render(<ModelSwitchDialog settings={defaultRunSettings} runtime="agy" agyModel={agyModel} standalone={false}
+      onRuntimeChange={vi.fn()} onCodexChange={vi.fn()} onAgyChange={onAgyChange} onChange={vi.fn()} onClose={vi.fn()} onManage={vi.fn()} />);
+    return { user: userEvent.setup(), onAgyChange };
+  }
+
+  it("appear at once in order of strength, and a click on the name picks medium", async () => {
+    vi.mocked(invoke).mockReset().mockResolvedValue(["agy"]);
+    save(Date.now());
+    const { user, onAgyChange } = open();
+    expect(within(screen.getByRole("group", { name: "Alpha 推理强度" })).getAllByRole("button").map(b => b.textContent)).toEqual(["低", "中", "高", "最高"]);
+    expect(screen.queryByRole("group", { name: /Solo Model/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Alpha" }));
+    await user.click(screen.getByRole("button", { name: "确认使用 Antigravity" }));
+    expect(onAgyChange).toHaveBeenCalledWith("alpha-medium");
+    expect(invoke).not.toHaveBeenCalledWith("agy_model_list");
+  });
+
+  it("stay when an old list cannot be refreshed, next to a chosen model it lacks", async () => {
+    vi.mocked(invoke).mockReset().mockImplementation(async command => { if (command === "agy_model_list") throw "EOF"; return ["agy"]; });
+    save(0);
+    open("retired-model");
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agy_model_list"));
+    expect(screen.getByRole("button", { name: "Alpha" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "retired-model" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText(/获取模型列表失败/)).not.toBeInTheDocument();
+  });
+});
+
+it("shows the agy model list error with a retry button", async () => {
+  vi.mocked(invoke).mockImplementation(async command => {
+    if (command === "detect_agent_clis") return ["agy"];
+    if (command === "agy_model_list") throw "Antigravity 没有返回可用模型。";
+    return [];
+  });
+  const user = userEvent.setup();
+  render(<ModelSwitchDialog settings={defaultRunSettings} runtime="sdk" standalone={false}
+    onRuntimeChange={vi.fn()} onCodexChange={vi.fn()} onAgyChange={vi.fn()} onChange={vi.fn()} onClose={vi.fn()} onManage={vi.fn()} />);
+  await user.click(await screen.findByRole("button", { name: "Antigravity" }));
+  expect(await screen.findByText(/没有返回可用模型/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "重试" }));
+  expect(invoke).toHaveBeenCalledWith("agy_model_list");
 });
 
 describe("models of one provider", () => {
@@ -50,7 +139,7 @@ describe("models of one provider", () => {
   function open() {
     let current = settings as typeof defaultRunSettings;
     const onClose = vi.fn();
-    render(<ModelSwitchDialog settings={settings} runtime="sdk" standalone={false} onRuntimeChange={vi.fn()} onCodexChange={vi.fn()}
+    render(<ModelSwitchDialog settings={settings} runtime="sdk" standalone={false} onRuntimeChange={vi.fn()} onCodexChange={vi.fn()} onAgyChange={vi.fn()}
       onChange={update => { current = typeof update === "function" ? update(current) : update; }} onClose={onClose} onManage={vi.fn()} />);
     return { user: userEvent.setup(), onClose, saved: () => current };
   }

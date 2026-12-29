@@ -22,7 +22,7 @@ type SplitThreadPaneProps = {
   workspaceName: string;
   cwd?: string;
   branch?: string;
-  runtime: "sdk" | "codex";
+  runtime: "sdk" | "codex" | "agy";
   modelLabel: string;
   modelDetail: string;
   runState: RunState;
@@ -98,7 +98,7 @@ export function SplitThreadPane({
     if (distance < 120) el.scrollTop = el.scrollHeight;
   }, [runState.transcript, runState.status]);
 
-  const runtimeCaption = runtime === "codex" ? "Codex" : "Claude";
+  const runtimeCaption = runtime === "codex" ? "Codex" : runtime === "agy" ? "Antigravity" : "Claude";
 
   return (
     <section

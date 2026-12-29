@@ -22,10 +22,19 @@ export function CodexAgentIcon() {
   );
 }
 
+export function AgyAgentIcon() {
+  return (
+    <svg className="agent-glyph agent-glyph-agy" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M12 3.2 4.8 20.2h3.4l1.6-4h4.4l1.6 4h3.4L12 3.2Zm-1.1 10.1L12 10.2l1.1 3.1h-2.2Z" fill="currentColor" />
+    </svg>
+  );
+}
+
 export function AgentPicker({
   value,
   onChange,
   standalone,
+  team = false,
   disabled,
   variant = "tabs",
   sdkBadge = "API key"
@@ -39,19 +48,23 @@ export function AgentPicker({
   sdkBadge?: string;
 }) {
   const [codexStatus, setCodexStatus] = useState("检测中");
+  const [agyStatus, setAgyStatus] = useState("检测中");
   useEffect(() => {
     if (standalone) return;
     let active = true;
     void invoke<string[]>("detect_agent_clis").then(list => {
       if (!active) return;
       setCodexStatus(list?.includes("codex") ? "" : "未安装");
-    }).catch(() => { if (active) setCodexStatus("检测失败"); });
+      setAgyStatus(list?.includes("agy") ? "" : "未安装");
+    }).catch(() => { if (active) { setCodexStatus("检测失败"); setAgyStatus("检测失败"); } });
     return () => { active = false; };
   }, [standalone]);
 
   const sidebar = variant === "sidebar";
   const codexDisabled = disabled || standalone || !!codexStatus;
+  const agyDisabled = disabled || standalone || team || !!agyStatus;
   const codexSuffix = standalone ? " · 需关联项目" : codexStatus ? " · " + codexStatus : "";
+  const agySuffix = standalone ? " · 需关联项目" : team ? " · 群聊暂不支持" : agyStatus ? " · " + agyStatus : "";
 
   return (
     <div role="group" aria-label="运行方式" className={sidebar ? "runtime-tabs runtime-sidebar-list" : "runtime-tabs"}>
@@ -66,6 +79,13 @@ export function AgentPicker({
           Codex CLI{codexSuffix && <span className="agent-suffix">{codexSuffix}</span>}
         </span>
         {sidebar && !codexSuffix && <span className="agent-badge" aria-hidden="true">本机账号</span>}
+      </button>
+      <button type="button" disabled={agyDisabled} aria-pressed={value === "agy"} onClick={() => onChange("agy")}>
+        {sidebar && <AgyAgentIcon />}
+        <span className="agent-label">
+          Antigravity{agySuffix && <span className="agent-suffix">{agySuffix}</span>}
+        </span>
+        {sidebar && !agySuffix && <span className="agent-badge" aria-hidden="true">本机账号</span>}
       </button>
     </div>
   );

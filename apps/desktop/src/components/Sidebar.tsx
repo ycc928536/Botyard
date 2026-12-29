@@ -461,6 +461,7 @@ export function Sidebar({
                         {(botNamesByThread?.[thread.id] || !!needsYouByThread?.[thread.id] || thread.workspaceMode === "isolated" || (thread.runtime && thread.runtime !== "sdk")) && (
                           <span className="thread-meta-line">
                             {thread.runtime === "codex" && <small className="thread-runtime">Codex</small>}
+                            {thread.runtime === "agy" && <small className="thread-runtime">Antigravity</small>}
                             {botNamesByThread?.[thread.id] && <small className="thread-bot">{botNamesByThread[thread.id]}</small>}
                             {!!needsYouByThread?.[thread.id] && <small className="thread-needs-you">需要你 · {needsYouByThread[thread.id]}</small>}
                             {thread.workspaceMode === "isolated" && (

@@ -7,6 +7,7 @@
  * process (a `query()` call, or a resumed Codex thread) rather than per turn, and a resumed
  * session's first report already carries the whole earlier total. So both are tracked by diffing
  * against the last cumulative total seen for that thread+engine, persisted across app restarts.
+ * agy's usage is already turn-scoped and needs no diffing.
  */
 
 const SNAPSHOT_KEY = "am.usageTokenSnapshots";
@@ -78,6 +79,16 @@ export function sumCodexUsage(usage: unknown): number | undefined {
   if (!record) return undefined;
   const input = record.input_tokens;
   const output = record.output_tokens;
+  if (typeof input !== "number" && typeof output !== "number") return undefined;
+  return num(input) + num(output);
+}
+
+/** agy's usage is already scoped to this turn: no diffing needed. */
+export function agyTurnTokens(usage: unknown): number | undefined {
+  const record = asRecord(usage);
+  if (!record) return undefined;
+  const input = record.inputTokens;
+  const output = record.outputTokens;
   if (typeof input !== "number" && typeof output !== "number") return undefined;
   return num(input) + num(output);
 }

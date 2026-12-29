@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { claudeTurnTokens, codexTurnTokens, sumClaudeModelUsage, sumCodexUsage } from "./usageTokens";
+import { agyTurnTokens, claudeTurnTokens, codexTurnTokens, sumClaudeModelUsage, sumCodexUsage } from "./usageTokens";
 
 beforeEach(() => {
   localStorage.clear();
@@ -26,6 +26,15 @@ describe("sumCodexUsage", () => {
   it("is undefined without numeric fields", () => {
     expect(sumCodexUsage({})).toBeUndefined();
     expect(sumCodexUsage(undefined)).toBeUndefined();
+  });
+});
+
+describe("agyTurnTokens", () => {
+  it("sums inputTokens and outputTokens directly, with no diffing", () => {
+    expect(agyTurnTokens({ inputTokens: 100, outputTokens: 40 })).toBe(140);
+  });
+  it("is undefined without numeric fields", () => {
+    expect(agyTurnTokens({})).toBeUndefined();
   });
 });
 

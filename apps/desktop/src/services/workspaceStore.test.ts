@@ -384,6 +384,31 @@ describe("workspace store", () => {
       workspaceMode: "isolated"
     });
   });
+
+  it("preserves the agy runtime and model, and still reads old data that has neither", () => {
+    const withAgy = normalizeWorkspaceState({
+      ...defaultWorkspaceState,
+      agyModel: "example-model-high",
+      projects: [{
+        ...defaultWorkspaceState.projects[0],
+        threads: [{ ...defaultWorkspaceState.projects[0].threads[0], runtime: "agy" }]
+      }]
+    }, defaultWorkspaceState);
+
+    expect(withAgy.agyModel).toBe("example-model-high");
+    expect(withAgy.projects[0].threads[0].runtime).toBe("agy");
+
+    const old = normalizeWorkspaceState({
+      ...defaultWorkspaceState,
+      projects: [{
+        ...defaultWorkspaceState.projects[0],
+        threads: [{ ...defaultWorkspaceState.projects[0].threads[0] }]
+      }]
+    }, defaultWorkspaceState);
+
+    expect(old.agyModel).toBeUndefined();
+    expect(old.projects[0].threads[0].runtime).toBeUndefined();
+  });
 });
 
 it("migrates bot and team chats once and cancels tasks tied to their old workspace", () => {

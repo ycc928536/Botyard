@@ -37,7 +37,7 @@ export function botRuntime(bot: Bot | undefined, fallback: Runtime = "sdk"): Run
 }
 
 export function configureBotTurn(bot: Bot, input: AgentSubmitRequest, settings: RunSettings,
-  engine: Runtime, defaults: {codexModel?:string; codexEffort?:string}, readOnly = false): AgentSubmitRequest {
+  engine: Runtime, defaults: {codexModel?:string; codexEffort?:string; agyModel?:string}, readOnly = false): AgentSubmitRequest {
   const p = bot.policy ?? {};
   const r = {...input};
   if (p.inputLimit && r.prompt.length + (r.systemPrompt?.length ?? 0) > p.inputLimit)
@@ -59,14 +59,19 @@ export function configureBotTurn(bot: Bot, input: AgentSubmitRequest, settings: 
     r.agent = undefined;
   }
   if (p.runtime || p.profileId || p.inputLimit || p.access || p.servers) r.sessionId = undefined;
-  if (engine === "codex") {
-    if (!r.cwd) throw new Error(bot.name + " 使用 Codex CLI，需要先关联项目。");
+  if (engine === "codex" || engine === "agy") {
+    if (!r.cwd) throw new Error(bot.name + " 使用 " + (engine === "codex" ? "Codex CLI" : "Antigravity") + "，需要先关联项目。");
     if (p.usd) throw new Error(bot.name + " 的美元预算只支持 Claude SDK，请调整配置。");
     r.apiKey = r.baseUrl = r.fallbackModel = undefined;
     r.mcpServers = {};
     r.botHome = undefined;
-    r.model = p.codexModel || defaults.codexModel || undefined;
-    r.effort = p.effort || defaults.codexEffort || undefined;
+    if (engine === "codex") {
+      r.model = p.codexModel || defaults.codexModel || undefined;
+      r.effort = p.effort || defaults.codexEffort || undefined;
+    } else {
+      r.model = defaults.agyModel || undefined;
+      r.effort = undefined;
+    }
     return r;
   }
   const profile = p.profileId ? settings.modelProfiles.find(x => x.id === p.profileId) : activeModelProfile(settings);

@@ -68,7 +68,7 @@ pub(super) fn executable(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
 #[tauri::command]
 pub fn detect_agent_clis() -> Vec<String> {
     let dirs = search_dirs();
-    ["claude", "codex", "gemini"]
+    ["claude", "codex", "gemini", "agy"]
         .into_iter()
         .filter(|name| executable(&dirs, name).is_some())
         .map(String::from)

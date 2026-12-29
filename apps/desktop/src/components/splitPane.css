@@ -139,6 +139,7 @@
 
 .split-thread-pane[data-runtime="sdk"] form.composer::after { --composer-ring: #d97757; }
 .split-thread-pane[data-runtime="codex"] form.composer::after { --composer-ring: #0ea5e9; }
+.split-thread-pane[data-runtime="agy"] form.composer::after { --composer-ring: #3186ff; }
 
 .thread-topbar .split-toggle-btn {
   width: 28px;

@@ -44,8 +44,8 @@ it("leaves the failure itself to the error card", () => {
 
 it("says the engine is starting until its session is open", () => {
   const props = { thinking: true, lastEventAt: () => undefined, toolRunning: false, onStop: () => {}, onShowDetails: () => {} };
-  const { rerender } = render(<RunProgress {...props} startingLabel="正在启动引擎…" />);
-  expect(screen.getByText("正在启动引擎…")).toBeInTheDocument();
+  const { rerender } = render(<RunProgress {...props} startingLabel="正在启动 Antigravity…" />);
+  expect(screen.getByText("正在启动 Antigravity…")).toBeInTheDocument();
   rerender(<RunProgress {...props} />);
   expect(screen.getByText("思考中…")).toBeInTheDocument();
 });

@@ -109,7 +109,7 @@ export function summarizeUsage(
 
   const engineLabel = (bot: ReturnType<typeof loadBots>[number] | undefined, runtime: WorkspaceState["projects"][number]["threads"][number]["runtime"]) => {
     const engine = botRuntime(bot, runtime);
-    return engine === "codex" ? "Codex" : "Claude SDK";
+    return engine === "codex" ? "Codex" : engine === "agy" ? "Antigravity" : "Claude SDK";
   };
   const bots = loadBots();
   const botFor = (botId: string | undefined) => botId ? bots.find(item => item.id === botId) : undefined;
