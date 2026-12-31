@@ -40,10 +40,21 @@ ${messages.map(m => `<article class="${m.role === "user" ? "user" : "assistant"}
 export async function saveChat(messages: ChatMessages, format: Format) {
   const extension = formats[format];
   const data = format === "PDF" ? await chatPdf(messages) : new TextEncoder().encode(serializeChat(messages, format));
-  if (isTauriRuntime()) return invoke<boolean>("save_chat_export", data, { headers: { "x-ext": extension } });
+  return saveBytes(data, extension, false);
+}
+
+export function saveSnippet(text: string, language = "") {
+  const aliases = new Map(Object.entries({ javascript:"js", typescript:"ts", python:"py", rust:"rs", bash:"sh", shell:"sh", markdown:"md", "c++":"cpp" }));
+  const lang = language.toLowerCase();
+  const ext = aliases.get(lang) ?? lang;
+  return saveBytes(new TextEncoder().encode(text), /^(txt|rs|js|ts|tsx|jsx|py|java|go|sql|css|html|json|md|yaml|sh|xml|cpp|c|toml)$/.test(ext) ? ext : "txt", true);
+}
+
+export async function saveBytes(data: Uint8Array<ArrayBuffer>, extension: string, snippet: boolean) {
+  if (isTauriRuntime()) return invoke<boolean>("save_chat_export", data, { headers: { "x-ext": extension, ...(snippet ? {"x-snippet":"1"} : {}) } });
   const anchor = document.createElement("a");
   anchor.href = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
-  anchor.download = "聊天记录." + extension;
+  anchor.download = (extension==="xlsx"||extension==="csv"?"表格.":snippet ? "代码片段." : "聊天记录.") + extension;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(anchor.href), 30000);
   return true;

@@ -11,6 +11,7 @@ export type UsageRecord = {
   model: string;
   durationMs: number;
   /** This run's actual token consumption. Undefined means unknown — never a stand-in for 0. */
+  costUsd?: number;
   tokens?: number;
   /**
    * Marks a record built on top of the real per-turn consumption. A record with no basis is from
@@ -78,6 +79,7 @@ export type RankedBucket = {
 export type UsageSummary = {
   totalRuns: number;
   successRate: number;
+  reportedUsd?: number;
   totalTokens: number;
   /** Whether any in-range record actually reported a known token count; false means totalTokens is not a real zero. */
   tokensKnown: boolean;
@@ -158,6 +160,7 @@ export function summarizeUsage(
       engine: meta?.engine ?? "Claude SDK",
       model: run?.contextUsage?.model ?? meta?.engine ?? "默认模型",
       durationMs: task.completedAt && task.startedAt ? Math.max(0, task.completedAt - task.startedAt) : 0,
+      costUsd: lastRun?.costUsd,
       tokens: lastRun?.tokensBasis === "turn" ? lastRun.tokens : undefined,
       ...(lastRun?.tokensBasis === "turn" ? { tokensBasis: "turn" as const } : {}),
       tools: lastRun?.tools ?? 0,
@@ -235,6 +238,9 @@ export function summarizeUsage(
   return {
     totalRuns,
     successRate: totalRuns > 0 ? Math.round((succeeded / totalRuns) * 100) : 100,
+    ...(inRange.some(r => Number.isFinite(r.costUsd)) && {
+      reportedUsd: inRange.reduce((sum,r) => sum + (typeof r.costUsd === "number" && Number.isFinite(r.costUsd) ? r.costUsd : 0), 0)
+    }),
     totalTokens,
     tokensKnown,
     hasLegacyTokenRecords,

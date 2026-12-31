@@ -53,15 +53,48 @@ fn home_of(root: &Path, id: &str) -> Result<PathBuf, String> {
 }
 
 fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    fs::write(&tmp, content).map_err(|e| e.to_string())?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp-{}-{nanos}-{seq}", std::process::id()));
+    fs::write(&tmp, content).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })?;
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         e.to_string()
     })
+}
+
+fn ensure_within_home(home: &Path, target: &Path, check_target: bool) -> Result<(), String> {
+    let canonical_home = home.canonicalize().map_err(|e| e.to_string())?;
+    if check_target && target.exists() {
+        let canonical_target = target.canonicalize().map_err(|e| e.to_string())?;
+        if !canonical_target.starts_with(&canonical_home) {
+            return Err("不允许访问 Bot 家目录之外的符号链接路径。".into());
+        }
+        return Ok(());
+    }
+    let mut ancestor = target.parent();
+    while let Some(dir) = ancestor {
+        if dir.exists() {
+            let canonical_dir = dir.canonicalize().map_err(|e| e.to_string())?;
+            if !canonical_dir.starts_with(&canonical_home) {
+                return Err("不允许访问 Bot 家目录之外的符号链接路径。".into());
+            }
+            break;
+        }
+        ancestor = dir.parent();
+    }
+    Ok(())
 }
 
 pub fn list_in(root: &Path) -> Result<Vec<BotDisk>, String> {
@@ -120,7 +153,13 @@ pub fn delete_in(root: &Path, id: &str) -> Result<(), String> {
 
 pub fn read_in(root: &Path, id: &str, rel: &str) -> Result<Option<String>, String> {
     validate_rel(rel)?;
-    match fs::read_to_string(home_of(root, id)?.join(rel)) {
+    let home = home_of(root, id)?;
+    let target = home.join(rel);
+    if !target.exists() {
+        return Ok(None);
+    }
+    ensure_within_home(&home, &target, true)?;
+    match fs::read_to_string(&target) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
@@ -133,7 +172,9 @@ pub fn write_in(root: &Path, id: &str, rel: &str, content: &str) -> Result<(), S
     if !home.join("bot.json").exists() {
         return Err("Bot 家目录不存在。".into());
     }
-    write_atomic(&home.join(rel), content)
+    let target = home.join(rel);
+    ensure_within_home(&home, &target, target.exists())?;
+    write_atomic(&target, content)
 }
 
 fn root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -147,28 +188,43 @@ pub fn bots_root(app: tauri::AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn list_bots(app: tauri::AppHandle) -> Result<Vec<BotDisk>, String> {
-    list_in(&root(&app)?)
+pub async fn list_bots(app: tauri::AppHandle) -> Result<Vec<BotDisk>, String> {
+    let dir = root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || list_in(&dir))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn save_bot(app: tauri::AppHandle, id: String, bot_json: serde_json::Value, soul: String, memory: Option<String>) -> Result<String, String> {
-    save_in(&root(&app)?, &id, &bot_json, &soul, memory.as_deref())
+pub async fn save_bot(app: tauri::AppHandle, id: String, bot_json: serde_json::Value, soul: String, memory: Option<String>) -> Result<String, String> {
+    let dir = root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || save_in(&dir, &id, &bot_json, &soul, memory.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn delete_bot(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    delete_in(&root(&app)?, &id)
+pub async fn delete_bot(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let dir = root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || delete_in(&dir, &id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn read_bot_file(app: tauri::AppHandle, id: String, rel: String) -> Result<Option<String>, String> {
-    read_in(&root(&app)?, &id, &rel)
+pub async fn read_bot_file(app: tauri::AppHandle, id: String, rel: String) -> Result<Option<String>, String> {
+    let dir = root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || read_in(&dir, &id, &rel))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn write_bot_file(app: tauri::AppHandle, id: String, rel: String, content: String) -> Result<(), String> {
-    write_in(&root(&app)?, &id, &rel, &content)
+pub async fn write_bot_file(app: tauri::AppHandle, id: String, rel: String, content: String) -> Result<(), String> {
+    let dir = root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || write_in(&dir, &id, &rel, &content))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

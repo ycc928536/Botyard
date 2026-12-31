@@ -371,3 +371,10 @@ describe("thinner text", () => {
     expect(normalizeRunSettings(saved, defaultSettings).appearance.thinText).toBe(true);
   });
 });
+
+it("preserves zero and maximum sidebar transparency and corner radii",()=>{
+  for(const [glass,cornerRadius] of [[0,0],[85,20]]){
+    const appearance={...defaultSettings.appearance,glass,cornerRadius};
+    expect(normalizeRunSettings({appearance},defaultSettings).appearance).toMatchObject(appearance);
+  }
+});

@@ -1,3 +1,4 @@
+import { isWebSearch, webTarget } from "./webTarget";
 import { updateActivity } from "./activity";
 import type { AgentEvent } from "../services/agentClient";
 import { liveSummary, type ApprovalDecision, type LiveEventSummary, type EventStats, type PendingApproval, type RunState, type ToolCall, type TranscriptItem } from "../types/app";
@@ -6,6 +7,7 @@ import { redactSecrets } from "./redaction";
 
 export function createMessage(text: string, id?: string, tone?: TranscriptItem["tone"]): TranscriptItem {
   return {
+    timestamp: Date.now(),
     id: id ?? `message-${Date.now()}-${Math.random().toString(16).slice(2)}`,
     text,
     tone
@@ -97,6 +99,7 @@ function summarizeRun(state: RunState, event: AgentEvent): RunState["lastRun"] {
     ? Math.round((usage.totalTokens / usage.maxTokens) * 1000) / 10
     : undefined;
   return {
+    ...(event.type === "result" && typeof event.turnCostUsd === "number" && Number.isFinite(event.turnCostUsd) && event.turnCostUsd >= 0 && { costUsd: event.turnCostUsd }),
     durationMs: reported ?? measured,
     tools,
     files: state.changedFiles.length,
@@ -365,6 +368,7 @@ function isSidecarCommandEcho(text: string): boolean {
 }
 
 export function toolInputLabel(toolName: string, input: unknown): string | undefined {
+  if (isWebSearch(toolName) || /^webfetch$/i.test(toolName)) return webTarget(toolName, input)?.text;
   if (typeof input === "string") return input;
   if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
 

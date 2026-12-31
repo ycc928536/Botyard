@@ -701,3 +701,15 @@ it("applies raw SDK defaults without changing application-owned fields", () => {
     .toMatchObject({permissionMode:"plan", tools:["Read"]});
   expect(createSdkQueryArgs({...request, permissionMode:"plan"}, "hello").options.sandbox).toBeUndefined();
 });
+
+it("limits isolated web research to explicitly enabled public web tools", async () => {
+  const request = { ...baseRequest, cwd: undefined, tools: [], publicWebTools: ["WebSearch", "WebFetch", "Bash", "Read"],
+    disallowedTools: ["WebFetch"], allowedTools: ["Bash"] };
+  const { options } = createSdkQueryArgs(request, "研究", {}, undefined, undefined, "/tmp/research");
+  expect(options).toMatchObject({ tools: ["WebSearch"], allowedTools: ["WebSearch"], mcpServers: {}, strictMcpConfig: true,
+    settingSources: [], persistSession: false });
+  expect(await options.canUseTool("WebSearch", {})).toMatchObject({behavior:"allow"});
+  for (const name of ["WebFetch","Read","Write","Bash","mcp__trade"]) {
+    expect(await options.canUseTool(name, {})).toMatchObject({behavior:"deny"});
+  }
+});

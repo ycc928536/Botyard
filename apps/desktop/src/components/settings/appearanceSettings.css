@@ -386,3 +386,43 @@
     max-width: 55%;
   }
 }
+
+.appearance-material {
+  display:grid;grid-template-columns:minmax(250px,1fr) minmax(174px,32%);
+  align-items:center;gap:24px;padding-block:18px
+}
+.material-controls {display:grid;gap:15px}
+.settings-center .material-controls label {
+  display:grid;align-items:center;grid-template-columns:6em minmax(80px,1fr) 48px;
+  gap:10px;color:var(--text-primary);font-size:14px;font-weight:var(--fw-600)
+}
+.settings-center .material-controls input[type=range] {
+  width:100%;min-width:0;padding:0;margin:0;box-shadow:none;height:20px;
+  border:none;accent-color:var(--accent-color);background:transparent;cursor:pointer
+}
+.material-controls output {font-size:13px;text-align:right;font-variant-numeric:tabular-nums;color:var(--text-secondary)}
+.material-controls small {font-size:12.5px;line-height:1.5;color:var(--text-secondary)}
+.material-preview {
+  display:grid;grid-template-columns:42% 1fr;gap:5px;padding:10px;height:116px;
+  border-radius:10px;overflow:hidden;
+  background:radial-gradient(ellipse at 5% 95%,#79d7c6 2%,transparent 53%),
+    radial-gradient(circle at 12% 12%,#f5b196,transparent 49%),linear-gradient(145deg,#9dc6f9,#7189bc)
+}
+.material-preview>div {min-width:0;backdrop-filter:blur(8px);background:color-mix(in srgb,var(--surface-bg) var(--glass-fill),transparent);border-radius:var(--stage-radius);padding:11px 8px;display:flex;flex-direction:column;gap:9px;overflow:hidden}
+.material-preview>div:first-child {background:color-mix(in srgb,var(--panel-bg) var(--glass-fill),transparent)}
+.material-preview b {font-size:10px;font-weight:var(--fw-650)}
+.material-preview i {height:5px;background:color-mix(in srgb,var(--text-primary) 22%,transparent);border-radius:var(--app-radius)}
+.material-preview i:nth-last-child(2){width:72%}
+.material-preview>div:last-child i:first-child {margin-left:auto;background:var(--accent-soft);width:67%;height:17px}
+.material-preview>div:last-child i:last-child {margin-top:auto;height:19px;background:var(--surface-muted);border:1px solid var(--border-color)}
+@media(max-width:850px){.appearance-material{grid-template-columns:1fr}}
+.settings-center .material-controls input[type=range]:focus-visible {
+  outline:0;box-shadow:none
+}
+.settings-center .material-controls input[type=range]:focus-visible::-webkit-slider-thumb {
+  box-shadow:0 0 0 4px var(--accent-ring)
+}
+.settings-center .material-controls input[type=range]:focus-visible::-moz-range-thumb {
+  box-shadow:0 0 0 4px var(--accent-ring)
+}
+.material-controls label:focus-within output {color:var(--accent-color);text-decoration:underline;text-underline-offset:3px}

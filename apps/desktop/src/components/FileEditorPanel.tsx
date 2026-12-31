@@ -241,6 +241,7 @@ function FileTree({
               className={`file-tree-item ${isActive ? "active" : ""}`}
               style={{ paddingLeft: `${8 + depth * 16}px` }}
               data-dir={node.isDir || undefined}
+              data-reveal-file={node.isDir ? undefined : nodePath}
               onClick={() => node.isDir ? onToggleDir(nodePath) : onOpenFile(nodePath)}
             >
               {node.isDir ? (

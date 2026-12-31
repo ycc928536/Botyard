@@ -153,6 +153,8 @@ function normalizeAppearanceSettings(value: Partial<AppearanceSettings> | undefi
     theme,
     colorMode,
     accentColor: typeof value?.accentColor === "string" && value.accentColor.trim() ? value.accentColor : defaults.accentColor,
+    ...(typeof value?.glass==="number"?{glass:Math.min(85,Math.max(0,value.glass))}:{}),
+    ...(typeof value?.cornerRadius==="number" ? {cornerRadius:Math.max(0,Math.min(20,value.cornerRadius))}:{}),
     fontFamily: typeof value?.fontFamily === "string" && value.fontFamily.trim() ? value.fontFamily.trim() : defaults.fontFamily,
     fontSize: value?.fontSize === "xsmall" || value?.fontSize === "small" || value?.fontSize === "large" || value?.fontSize === "normal" ? value.fontSize : defaults.fontSize,
     compactMode: typeof value?.compactMode === "boolean" ? value.compactMode : defaults.compactMode,
@@ -207,8 +209,9 @@ export async function loadRunSettings(defaults: RunSettings): Promise<RunSetting
 
 export async function persistRunSettings(settings: RunSettings): Promise<void> {
   // Saves run one after another: an older one finishing last would undo the newer.
+  // Always recover the chain tail so a single failure cannot permanently poison future saves.
   const save = pendingSettingsSave.then(() => saveRunSettings(settings));
-  pendingSettingsSave = save;
+  pendingSettingsSave = save.catch(() => undefined);
   return save;
 }
 

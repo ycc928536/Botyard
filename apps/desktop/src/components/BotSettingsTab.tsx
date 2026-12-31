@@ -1,3 +1,4 @@
+import { BotCapabilities } from "./BotCapabilities";
 import { useState, useEffect } from "react";
 import type { Bot } from "../utils/bots";
 import type { RunSettings } from "../types/app";
@@ -8,6 +9,7 @@ import { BotPolicyFields } from "./BotPolicyFields";
 import "./botSettingsTab.css";
 
 export type SettingsProps = {
+  cwd?: string;
   bots:Bot[];
   settings:RunSettings;
   client:AgentClient;
@@ -25,7 +27,7 @@ function copyBot(bot:Bot,bots:Bot[]):Bot {
     createdAt:undefined, builtin:false, firstRunDone:false};
 }
 
-export function BotSettingsTab({ bot,bots,settings,client,disabled,onSave,onCreate,onDelete,onDirty }:SettingsProps & {bot:Bot;disabled:boolean}) {
+export function BotSettingsTab({ bot,bots,settings,client,cwd,disabled,onSave,onCreate,onDelete,onDirty }:SettingsProps & {bot:Bot;disabled:boolean}) {
   const [edits,setEdits]=useState<Bot>();
   const [confirmDelete,setConfirmDelete]=useState(false);
   const [error,setError]=useState("");
@@ -58,6 +60,7 @@ export function BotSettingsTab({ bot,bots,settings,client,disabled,onSave,onCrea
       <fieldset disabled={disabled || saving}>
         {bot.builtin ? <strong>{bot.name} · 运行配置</strong> :
           <BotIdentityFields draft={draft} setDraft={setEdits} duplicate={duplicate}/>}
+        <BotCapabilities bot={draft} settings={settings} cwd={cwd} client={client}/>
         <BotPolicyFields bot={draft} settings={settings} update={setEdits}/>
         <BotSkillsField bot={draft} skillsMode={settings.skillsMode} client={client} cwd={draft.projectPath} update={setEdits}/>
         <p>保存后从下一次运行开始生效。</p>

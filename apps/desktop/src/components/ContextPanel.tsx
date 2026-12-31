@@ -10,7 +10,7 @@ type Props = {
   onReset: (summary: string) => void;
 };
 
-function estimate(text: string) {
+export function estimate(text: string) {
   let units = 0;
   for (const char of text) units += char.charCodeAt(0) < 128 ? 1 : 4;
   return Math.ceil(units / 4);

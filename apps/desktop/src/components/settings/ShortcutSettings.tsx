@@ -1,3 +1,4 @@
+import {invoke} from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import "./shortcuts.css";
 
@@ -63,6 +64,19 @@ export function useWorkbenchShortcuts(callbacks: Record<Exclude<Action, "palette
 
 export function ShortcutSettings() {
   const keys = useShortcutKeys();
+  const mac=!!window.__TAURI_INTERNALS__ && /Mac/i.test(navigator.platform||navigator.userAgent);
+  const [wake,setWake]=useState(()=>localStorage.getItem("botyard.wake")||"");
+  const [changing,setChanging]=useState(false);
+  async function bind(key:string){
+    if(key&&Object.values(keys).includes("Shift+"+key)){setMessage("该组合键已用于工作台");return}
+    setChanging(true);
+    try{
+      await invoke("wake_binding",{key});
+      localStorage.setItem("botyard.wake",key);
+      setWake(key);setMessage(key?"全局唤起已启用":"已关闭全局唤起");
+    }catch(e){setMessage(String(e))}
+    finally{setChanging(false)}
+  }
   const [recording, setRecording] = useState<Action>();
   const [message, setMessage] = useState("");
 
@@ -80,6 +94,14 @@ export function ShortcutSettings() {
   return <section className="settings-card shortcut-settings">
     <h3>工作台快捷键</h3>
     <p>点击组合键后按下 ⌘ 或 Ctrl 加字母、数字或逗号，可同时按 Shift。按 Esc 取消。系统保留的组合键可能无法生效。</p>
+    {mac&&<><label className="shortcut-line">用全局快捷键打开迷你对话<input type="checkbox" defaultChecked={localStorage.getItem("botyard.quick")==="yes"} onChange={e=>localStorage.setItem("botyard.quick",e.target.checked?"yes":"no")}/></label>
+    <label className="shortcut-line">关窗后留在菜单栏运行<input type="checkbox" defaultChecked={localStorage.getItem("botyard.background")==="yes"} onChange={e=>localStorage.setItem("botyard.background",e.target.checked?"yes":"no")}/></label></>}
+    {mac&&<label className="shortcut-line">全局唤起 Botyard
+      <select value={wake} disabled={changing} onChange={e=>void bind(e.target.value)}>
+        <option value="">关闭</option>
+        {Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ").map(k=><option key={k} disabled={Object.values(keys).includes("Shift+"+k)} value={k}>⌘ ⇧ {k}</option>)}
+      </select>
+    </label>}
     {actions.map(action => <div className="shortcut-line" key={action}>
       <span>{labels[action]}</span>
       <button type="button" aria-label={`修改${labels[action]}快捷键`} aria-pressed={recording === action}
@@ -97,6 +119,8 @@ export function ShortcutSettings() {
           if (["Control", "Meta", "Shift"].includes(event.key)) return;
           const key = binding(event.nativeEvent);
           if (!key) { setMessage("请使用 ⌘ 或 Ctrl 加字母、数字或逗号"); return; }
+          if (mac&&key==="Shift+"+wake){setMessage("该组合键已用于全局唤起");return}
+          if(key==="F"){setMessage("该组合键已用于对话内搜索");return}
           const conflict = actions.find(id => id !== action && keys[id] === key);
           if (conflict) { setMessage(`该组合键已用于「${labels[conflict]}」`); return; }
           if (/^(Shift\+)?[ACVXYZ]$/.test(key)) { setMessage("请避开常用文本编辑快捷键"); return; }
@@ -106,7 +130,7 @@ export function ShortcutSettings() {
       </button>
     </div>)}
     <footer><span role="status">{message}</span>
-      <button type="button" onClick={() => save(defaults)}>恢复默认快捷键</button>
+      <button type="button" onClick={() => {if(mac&&wake)void bind("");save(defaults)}}>恢复默认快捷键</button>
     </footer>
   </section>;
 }

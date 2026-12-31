@@ -146,3 +146,193 @@ export function activityFor(state:RunState,progress?:TeamProgress) {
   const settle=(x:Activity):Activity=>!live && x.phase==="running" ? {...x,phase:"stopped"} : x;
   return {tasks:tasks.map(settle),processes:processes.map(settle),steps:steps.map(settle)};
 }
+
+export type SubagentItem = {
+  id: string;
+  title: string;
+  subtitle?: string;
+  phase: Phase;
+  detail?: string;
+  startedAt?: number;
+  endedAt?: number;
+  threadId?: string;
+  messageIndex?: number;
+  kind: "tool" | "team" | "peer";
+};
+
+export type PeerAgentSummary = {
+  id: string;
+  label: string;
+  title: string;
+  live: boolean;
+  files: string[];
+};
+
+const subagentToolRe = /^(Agent|Task|invoke_subagent|subagent)$/i;
+const shellToolRe = /^(bash|shell|terminal|exec|command|local_shell|run_command)$/i;
+
+function latestTurnStart(rows: RunState["transcript"]): number {
+  let first = rows.length;
+  while (first > 0 && rows[first - 1]?.tone !== "user") first--;
+  return first;
+}
+
+function summarizeSubagentTool(tool: ToolCall): { title: string; subtitle?: string } {
+  const input = parse(tool.target);
+  const role = text(input.role) || text(input.description) || text(input.subagent_type) || text(input.name);
+  const typeName = text(input.subagent_type) || text(input.typeName);
+  if (role) {
+    return {
+      title: role.split("\n")[0]!.slice(0, 72),
+      subtitle: typeName && typeName !== role ? typeName : tool.worker
+    };
+  }
+  const raw = (tool.target ?? "").trim().split("\n")[0]?.slice(0, 72);
+  return {
+    title: raw || tool.worker || "子智能体",
+    subtitle: tool.name
+  };
+}
+
+export function subagentsFor(
+  state: RunState,
+  progress?: TeamProgress,
+  peers: PeerAgentSummary[] = []
+): SubagentItem[] {
+  const live = state.status === "running" || state.status === "queued";
+  const rows = state.transcript;
+  const start = latestTurnStart(rows);
+  const items: SubagentItem[] = [];
+
+  for (let i = start; i < rows.length; i++) {
+    const tool = rows[i]?.tool;
+    if (!tool || !subagentToolRe.test(tool.name)) continue;
+    const { title, subtitle } = summarizeSubagentTool(tool);
+    const toolPhase: Phase = tool.status === "running" ? (live ? "running" : "stopped") : tool.status === "error" ? "error" : "done";
+    items.push({
+      id: "tool:" + tool.id,
+      title,
+      subtitle,
+      phase: toolPhase,
+      detail: [tool.target && "任务输入\n" + tool.target, tool.output && "返回结果\n" + tool.output].filter(Boolean).join("\n\n") || undefined,
+      startedAt: tool.startedAt,
+      endedAt: tool.endedAt,
+      messageIndex: i,
+      kind: "tool"
+    });
+  }
+
+  if (progress?.steps.length) {
+    progress.steps.forEach((step, idx) => {
+      const stepPhase: Phase = step.failed
+        ? "error"
+        : progress.done?.includes(idx) || progress.phase === "done"
+          ? "done"
+          : progress.phase === "stopped"
+            ? "stopped"
+            : progress.running?.includes(idx)
+              ? (live ? "running" : "stopped")
+              : "pending";
+      items.push({
+        id: "team:" + idx,
+        title: step.name + (step.task ? " · " + step.task.split("\n")[0]!.slice(0, 48) : ""),
+        subtitle: step.from ? `${step.from} → ${step.name}` : step.name,
+        phase: stepPhase,
+        detail: [
+          step.task && "分工目标\n" + step.task,
+          step.result && "执行结果\n" + step.result,
+          step.files?.length && "改动文件\n" + step.files.join("\n"),
+          step.review && "审查记录\n" + step.review
+        ].filter(Boolean).join("\n\n") || undefined,
+        startedAt: step.startedAt,
+        endedAt: step.finishedAt,
+        kind: "team"
+      });
+    });
+  }
+
+  for (const peer of peers) {
+    items.push({
+      id: "peer:" + peer.id,
+      title: `${peer.label} · ${peer.title}`,
+      subtitle: peer.files.length ? peer.files.slice(0, 2).join("、") : "项目协作会话",
+      phase: peer.live ? "running" : "done",
+      detail: peer.files.length ? "已涉及文件\n" + peer.files.join("\n") : "点击跳转到该协作会话",
+      threadId: peer.id,
+      kind: "peer"
+    });
+  }
+
+  return items;
+}
+
+export type BackgroundTaskItem = {
+  id: string;
+  title: string;
+  command?: string;
+  phase: Phase;
+  detail?: string;
+  startedAt?: number;
+  endedAt?: number;
+  messageIndex?: number;
+  source: "background" | "shell";
+};
+
+function summarizeShellTool(tool: ToolCall): { title: string; command?: string } {
+  const input = parse(tool.target);
+  const desc = text(input.description) || text(input.toolSummary);
+  const cmd = text(input.command) || text(input.CommandLine) || (tool.target ?? "").trim();
+  const firstLine = cmd.split("\n")[0]?.trim() ?? "";
+  return {
+    title: (desc || firstLine || tool.name).slice(0, 88),
+    command: cmd || undefined
+  };
+}
+
+export function backgroundTasksFor(state: RunState): BackgroundTaskItem[] {
+  const live = state.status === "running" || state.status === "queued";
+  const rows = state.transcript;
+  const start = latestTurnStart(rows);
+  const background = (state.activity ?? []).filter(item => !item.group);
+  const trackedSources = new Set(background.map(item => item.source).filter(Boolean));
+  const result: BackgroundTaskItem[] = [];
+
+  for (const item of background) {
+    result.push({
+      id: item.id,
+      title: item.title,
+      phase: !live && item.phase === "running" ? "stopped" : item.phase,
+      detail: item.detail,
+      startedAt: item.start,
+      endedAt: item.end,
+      source: "background"
+    });
+  }
+
+  for (let i = start; i < rows.length; i++) {
+    const tool = rows[i]?.tool;
+    if (!tool || !shellToolRe.test(tool.name)) continue;
+    const scopeKey = (tool.scope ?? "") + tool.id;
+    if (trackedSources.has(scopeKey) || trackedSources.has(tool.id)) continue;
+    const { title, command } = summarizeShellTool(tool);
+    const toolPhase: Phase = tool.status === "running"
+      ? (live ? "running" : "stopped")
+      : tool.status === "error"
+        ? "error"
+        : "done";
+    result.push({
+      id: "shell:" + tool.id,
+      title,
+      command,
+      phase: toolPhase,
+      detail: tool.output,
+      startedAt: tool.startedAt,
+      endedAt: tool.endedAt,
+      messageIndex: i,
+      source: "shell"
+    });
+  }
+
+  // Show the newest background tasks first.
+  return result.reverse();
+}

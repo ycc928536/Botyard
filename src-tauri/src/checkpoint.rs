@@ -184,18 +184,42 @@ impl Workspace {
 
 #[tauri::command]
 pub async fn begin_checkpoint(app: tauri::AppHandle, cwd: String) -> Result<String> {
-    let _lock = LOCK.lock().map_err(err)?;
-    Workspace::open(&task_worktrees_root(&app)?, &cwd)?.begin()
+    let tasks = task_worktrees_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        Workspace::open(&tasks, &cwd)?.begin()
+    })
+    .await
+    .map_err(err)?
 }
 #[tauri::command]
 pub async fn finish_checkpoint(app: tauri::AppHandle, cwd: String, id: String) -> Result<()> {
-    let _lock = LOCK.lock().map_err(err)?;
-    Workspace::open(&task_worktrees_root(&app)?, &cwd)?.finish(&id)
+    let tasks = task_worktrees_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        Workspace::open(&tasks, &cwd)?.finish(&id)
+    })
+    .await
+    .map_err(err)?
 }
 #[tauri::command]
 pub async fn restore_checkpoint(app: tauri::AppHandle, cwd: String, id: String) -> Result<()> {
-    let _lock = LOCK.lock().map_err(err)?;
-    Workspace::open(&task_worktrees_root(&app)?, &cwd)?.restore(&id)
+    let tasks = task_worktrees_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        Workspace::open(&tasks, &cwd)?.restore(&id)
+    })
+    .await
+    .map_err(err)?
+}
+
+pub(super) fn team_snapshot(tasks: &Path, cwd: &str) -> Result<String> {
+    let workspace = Workspace::open(tasks, cwd)?;
+    let dir = workspace.store.join(format!("wave-{}", SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?.as_nanos()));
+    fs::create_dir(&dir).map_err(err)?;
+    let result = workspace.snapshot(&dir).map(|snapshot| snapshot.files);
+    let _ = fs::remove_dir(&dir);
+    result
 }
 
 #[cfg(test)]
@@ -271,13 +295,4 @@ mod tests {
         assert_eq!(fs::read_to_string(main.join("file")).unwrap(), "initial");
         fs::remove_dir_all(tmp).unwrap();
     }
-}
-
-pub(super) fn team_snapshot(tasks: &Path, cwd: &str) -> Result<String> {
-    let workspace = Workspace::open(tasks, cwd)?;
-    let dir = workspace.store.join(format!("wave-{}", SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?.as_nanos()));
-    fs::create_dir(&dir).map_err(err)?;
-    let result = workspace.snapshot(&dir).map(|snapshot| snapshot.files);
-    let _ = fs::remove_dir(&dir);
-    result
 }

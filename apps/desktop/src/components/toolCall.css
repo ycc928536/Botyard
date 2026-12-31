@@ -56,3 +56,6 @@ code.tool-call-target {
 .conversation:not(.group-chat) > .history-tools.single { margin: 2px auto; }
 .conversation:not(.group-chat) > .history-tools.single .tool-call-head { margin-left: -8px; width: calc(100% + 8px); }
 .history-tools-list > .agent-line.tool { margin: 0; }
+.tool-call[data-kind=web] .tool-call-target .tool-call-dim { direction: ltr; }
+.tool-web-address { margin: 3px 10px 6px 29px; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; user-select: text; }
+.tool-web-address a { color: var(--accent-color); text-decoration: underline; text-underline-offset: 2px; }

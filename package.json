@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "tauri dev",
+    "package:mac": "bash scripts/package-macos.sh",
     "build": "pnpm -r build && tauri build",
     "fetch-node": "bash scripts/fetch-node.sh",
     "test": "pnpm -r test",

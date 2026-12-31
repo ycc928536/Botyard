@@ -154,3 +154,13 @@ it("passes switch-model recovery action only to the latest error card", () => {
   fireEvent.click(switchBtn);
   expect(onSwitchModelRetry).toHaveBeenCalledOnce();
 });
+
+it("bounds mounted rows on a jump into a very long conversation",()=>{
+  const messages=Array.from({length:1000},(_,i)=>({id:"q"+i,text:"ask "+i,tone:"user" as const}));
+  const view=render(<ConversationHistory messages={messages} initialFirst={100} running={false}/>);
+  expect(view.container.querySelectorAll("[data-message-index]")).toHaveLength(240);
+  expect(screen.getByText("ask 100")).toBeVisible();
+  fireEvent.click(screen.getByText(/加载后续消息/));
+  expect(screen.queryByText("ask 100")).toBeNull();
+  expect(screen.getByText("ask 340")).toBeVisible();
+});

@@ -51,6 +51,7 @@ export type ClaudeTurnRequest = {
   baseUrl?: string;
   apiKey?: string;
   maxTurns?: number;
+  publicWebTools?: string[];
   allowedTools?: string[];
   disallowedTools?: string[];
   permissionMode?: PermissionMode;
@@ -339,7 +340,9 @@ function hasOptionalFields(
 }
 
 export function isClaudeTurnRequest(value: unknown): value is ClaudeTurnRequest {
+  // Single whole-tree JSON/cycle check up front: every nested field is already a valid JsonValue.
   if (!isRecord(value) || typeof value.prompt !== "string" || !isJsonValue(value)) return false;
+  const anyJson = () => true;
 
   return hasOptionalFields(value, {
     id: hasStringValue,
@@ -355,6 +358,7 @@ export function isClaudeTurnRequest(value: unknown): value is ClaudeTurnRequest 
     baseUrl: hasStringValue,
     apiKey: hasStringValue,
     maxTurns: isFiniteNumber,
+    publicWebTools: isStringArray,
     allowedTools: isStringArray,
     disallowedTools: isStringArray,
     permissionMode: (field) => typeof field === "string" && permissionModes.has(field as PermissionMode),
@@ -362,10 +366,10 @@ export function isClaudeTurnRequest(value: unknown): value is ClaudeTurnRequest 
     mcpServers: isMcpServerConfigRecord,
     additionalDirectories: isStringArray,
     workspaceMode: (field) => field === "shared" || field === "isolated",
-    tools: isJsonValue,
+    tools: anyJson,
     toolAliases: isStringRecord,
     agent: hasStringValue,
-    agents: isJsonRecord,
+    agents: isRecord,
     forwardSubagentText: isBoolean,
     agentProgressSummaries: isBoolean,
     continue: isBoolean,
@@ -373,17 +377,17 @@ export function isClaudeTurnRequest(value: unknown): value is ClaudeTurnRequest 
     resumeSessionAt: hasStringValue,
     persistSession: isBoolean,
     enableFileCheckpointing: isBoolean,
-    sandbox: isJsonValue,
-    thinking: isJsonValue,
+    sandbox: anyJson,
+    thinking: anyJson,
     effort: (field) => typeof field === "string" || isFiniteNumber(field),
     maxThinkingTokens: isFiniteNumber,
     maxBudgetUsd: isFiniteNumber,
     taskBudget: (field) => isRecord(field) && isFiniteNumber(field.total),
-    plugins: (field) => Array.isArray(field) && field.every((item) => isJsonValue(item)),
+    plugins: (field) => Array.isArray(field),
     skills: (field) => field === "all" || isStringArray(field),
     bundledSkills: (field) => Array.isArray(field) && field.length <= BUNDLED_SKILL_IDS.length && field.every(isBundledSkillId),
-    settings: isJsonValue,
-    managedSettings: isJsonValue,
+    settings: anyJson,
+    managedSettings: anyJson,
     settingSources: isStringArray,
     promptSuggestions: isBoolean,
     includeHookEvents: isBoolean,
@@ -394,12 +398,12 @@ export function isClaudeTurnRequest(value: unknown): value is ClaudeTurnRequest 
     pathToClaudeCodeExecutable: hasStringValue,
     executable: hasStringValue,
     executableArgs: isStringArray,
-    outputFormat: isJsonValue,
-    toolConfig: isJsonValue,
+    outputFormat: anyJson,
+    toolConfig: anyJson,
     permissionPromptToolName: hasStringValue,
     planModeInstructions: hasStringValue,
     allowDangerouslySkipPermissions: isBoolean,
-    sdkOptions: isJsonRecord,
+    sdkOptions: isRecord,
   });
 }
 

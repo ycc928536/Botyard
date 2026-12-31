@@ -138,6 +138,18 @@ type RunInfo = {
 
 type OpenSession = { generation: number; cwd: string; systemPrompt: string };
 
+const MAX_TRACKED_SESSIONS = 64;
+
+function rememberBounded<K, V>(map: Map<K, V>, key: K, value: V) {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > MAX_TRACKED_SESSIONS) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 export function createAgyClient(
   deps: { invoke?: Invoke; listen?: Listen; setTimeout?: SetTimeout; clearTimeout?: ClearTimeout } = {}
 ): AgentClient {
@@ -368,6 +380,7 @@ export function createAgyClient(
         }, INIT_TIMEOUT_MS);
       } catch (error) {
         if (processGeneration === generation) processGeneration = undefined;
+        void call("agy_stop", { generation }).catch(() => undefined);
         throw error;
       }
       return generation;
@@ -652,10 +665,10 @@ export function createAgyClient(
         // Registered as soon as the session opens, not only once the whole turn finishes —
         // a run stopped mid-turn still leaves this session open on agy's side, so the next
         // turn must see it that way too, instead of needlessly resuming it.
-        openSessions.set(session.sessionId, { generation, cwd, systemPrompt });
+        rememberBounded(openSessions, session.sessionId, { generation, cwd, systemPrompt });
         preparedGeneration = generation;
         if (session.currentModelId) {
-          sessionModel.set(session.sessionId, session.currentModelId);
+          rememberBounded(sessionModel, session.sessionId, session.currentModelId);
         }
 
         await racedAgainstAbort(rpcRequest(generation, "session/set_mode", { sessionId: session.sessionId, modeId: agyModeFor(run.permissionMode) }, CONTROL_TIMEOUT_MS));
@@ -665,7 +678,7 @@ export function createAgyClient(
         if (desiredModel && sessionModel.get(session.sessionId) !== desiredModel) {
           try {
             await racedAgainstAbort(rpcRequest(generation, "session/set_model", { sessionId: session.sessionId, modelId: desiredModel }, CONTROL_TIMEOUT_MS));
-            sessionModel.set(session.sessionId, desiredModel);
+            rememberBounded(sessionModel, session.sessionId, desiredModel);
           } catch (error) {
             if (error === ABORTED) throw error;
             const message = error instanceof Error ? error.message : String(error);
@@ -743,6 +756,7 @@ export function createAgyClient(
           yield { type: "error", message: friendlyErrorMessage(error) };
         }
       } finally {
+        if (!aborted && !finished) failRun(true);
         cancelTimeout(idleWatchdog);
         cancelTrigger.delete(runId);
         endRun(run);

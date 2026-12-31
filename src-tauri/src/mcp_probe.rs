@@ -26,12 +26,14 @@ pub struct McpProbe {
     error: Option<String>,
 }
 
-#[tauri::command(async)]
-pub fn probe_mcp_server(command: String, args: Vec<String>, env: BTreeMap<String, String>) -> McpProbe {
-    match probe(&command, &args, &env, TIMEOUT) {
+#[tauri::command]
+pub async fn probe_mcp_server(command: String, args: Vec<String>, env: BTreeMap<String, String>) -> McpProbe {
+    tauri::async_runtime::spawn_blocking(move || match probe(&command, &args, &env, TIMEOUT) {
         Ok(tool_count) => McpProbe { ok: true, tool_count, error: None },
         Err(error) => McpProbe { ok: false, tool_count: 0, error: Some(error) },
-    }
+    })
+    .await
+    .unwrap_or_else(|e| McpProbe { ok: false, tool_count: 0, error: Some(e.to_string()) })
 }
 
 fn probe(command: &str, args: &[String], vars: &BTreeMap<String, String>, timeout: Duration) -> Result<usize, String> {
@@ -56,8 +58,21 @@ fn probe(command: &str, args: &[String], vars: &BTreeMap<String, String>, timeou
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let errors = thread::spawn(move || {
+        // Always drain stderr to EOF so a verbose MCP server cannot deadlock on a full pipe.
         let mut bytes = Vec::new();
-        let _ = stderr.take(STDERR_LIMIT).read_to_end(&mut bytes);
+        let mut buf = [0u8; 4096];
+        let mut reader = stderr;
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let remaining = (STDERR_LIMIT as usize).saturating_sub(bytes.len());
+                    if remaining > 0 {
+                        bytes.extend_from_slice(&buf[..n.min(remaining)]);
+                    }
+                }
+            }
+        }
         String::from_utf8_lossy(&bytes).into_owned()
     });
     let (sender, lines) = mpsc::channel();

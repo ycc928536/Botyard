@@ -250,7 +250,7 @@ function FileRefLink({
   return (
     <button
       type="button"
-      className="file-ref-link"
+      className="file-ref-link" data-reveal-file={fileRef.path}
       title={`${location} · 点击预览`}
       onClick={(event) => {
         event.preventDefault();

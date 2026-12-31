@@ -3,7 +3,8 @@ import type { ToolCall, TranscriptItem } from "../types/app";
 import type { FileReference } from "../utils/openEditor";
 import { isApprovalMessage } from "../utils/markdown";
 import { AssistantHeading, TranscriptMessage } from "./TranscriptMessage";
-import { ToolCallRow, summarizeToolCalls } from "./ToolCallRow";
+import { ToolHistoryList } from "./ToolHistoryList";
+import { summarizeToolCalls } from "./ToolCallRow";
 import { ChevronRightIcon } from "./Icons";
 import "./conversationHistory.css";
 
@@ -24,6 +25,9 @@ type HistoryProps = {
   /** Emoji avatar per bot id, for group chat messages. */
   botEmoji?: Record<string, string>;
   onEdit?: (message: TranscriptItem) => void;
+  retryWeb?: (url:string) => void;
+  onCompare?:(index:number)=>void;
+  onQuote?: (text:string) => void;
   onRetry?: () => void;
   onFork?: (index: number) => void;
   onSwitchModelRetry?: () => void;
@@ -33,7 +37,7 @@ type HistoryProps = {
   onOpenFile?: (ref: FileReference) => void;
 };
 
-export const ConversationHistory = memo(function ConversationHistory({ focusIndex, messages, running, collapsible, botEmoji, onEdit, onRetry, onFork, onSwitchModelRetry, switchModelLabel, onShowDetails, onOpenFile, initialFirst, onPage }: HistoryProps) {
+export const ConversationHistory = memo(function ConversationHistory({ focusIndex, messages, running, collapsible, botEmoji, onEdit, retryWeb, onCompare, onQuote, onRetry, onFork, onSwitchModelRetry, switchModelLabel, onShowDetails, onOpenFile, initialFirst, onPage }: HistoryProps) {
   const [firstLoaded, setFirstLoaded] = useState<number | undefined>(initialFirst);
   const anchor = useRef<{ element: HTMLElement; bottom: number } | null>(null);
   const first = Math.min(firstLoaded ?? Infinity, Math.max(0, messages.length - PAGE_SIZE));
@@ -49,6 +53,41 @@ export const ConversationHistory = memo(function ConversationHistory({ focusInde
     element.style.scrollBehavior = previous;
   }, [firstLoaded]);
 
+  const end=Math.min(messages.length,first+PAGE_SIZE*3);
+  const startNode=useRef<HTMLButtonElement>(null);
+  const endNode=useRef<HTMLButtonElement>(null);
+  const point=useRef<{index:string;top:number;el:HTMLElement}|undefined>(undefined);
+  function shift(delta:number){
+    const el=(startNode.current||endNode.current)?.closest<HTMLElement>(".conversation");
+    if(el){
+      const top=el.getBoundingClientRect().top;
+      const visible=Array.from(el.querySelectorAll<HTMLElement>("[data-message-index]")).find(row=>row.getBoundingClientRect().bottom>top);
+      if(visible)point.current={index:visible.dataset.messageIndex!,top:visible.getBoundingClientRect().top,el};
+    }
+    const next=Math.max(0,Math.min(messages.length-PAGE_SIZE,first+delta));
+    onPage?.(next);setFirstLoaded(next);
+  }
+  useLayoutEffect(()=>{
+    const previous=point.current;
+    point.current=undefined;
+    if(!previous)return;
+    const row=previous.el.querySelector<HTMLElement>('[data-message-index="'+previous.index+'"]');
+    if(row)previous.el.scrollTop+=row.getBoundingClientRect().top-previous.top;
+  },[first]);
+  useEffect(()=>{
+    if(messages.length<=PAGE_SIZE*3||typeof IntersectionObserver==="undefined")return;
+    const el=(startNode.current||endNode.current)?.closest<HTMLElement>(".conversation");
+    if(!el)return;
+    const observer=new IntersectionObserver(entries=>{
+      for(const e of entries)if(e.isIntersecting){
+        if(e.target===startNode.current&&el.scrollTop<100)shift(-PAGE_SIZE);
+        else if(e.target===endNode.current)shift(PAGE_SIZE);
+      }
+    },{root:el,rootMargin:"60px"});
+    if(startNode.current)observer.observe(startNode.current);
+    if(endNode.current)observer.observe(endNode.current);
+    return ()=>observer.disconnect();
+  },[first,end,messages.length]);
   let retryIndex = -1;
   if (!running && onRetry) {
     for (let i = messages.length - 1; i >= first; i--) {
@@ -68,7 +107,7 @@ export const ConversationHistory = memo(function ConversationHistory({ focusInde
   const rows: ReactNode[] = [];
   let previousAuthor: string | typeof defaultAssistant | undefined;
   let stepLabel: string | undefined;
-  for (let index = first; index < messages.length;) {
+  for (let index = first; index < end;) {
     const message = messages[index];
     if (message.tone !== "tool") {
       // Keep standalone progress visible until the matching member actually replies.
@@ -90,6 +129,7 @@ export const ConversationHistory = memo(function ConversationHistory({ focusInde
       const author = isReply(message) ? (message.author ?? fallback) : undefined;
       rows.push(<TranscriptMessage key={message.id} message={message} index={index}
         onEdit={message.tone === "user" ? onEdit : undefined}
+        onCompare={onCompare} onQuote={onQuote}
         onRetry={index === retryIndex ? onRetry : undefined}
         onFork={!running && isReply(message) ? onFork : undefined}
         onSwitchModelRetry={index === retryIndex && message.tone === "error" ? onSwitchModelRetry : undefined}
@@ -105,19 +145,20 @@ export const ConversationHistory = memo(function ConversationHistory({ focusInde
       continue;
     }
     const start = index;
-    while (messages[index]?.tone === "tool") index++;
+    while (index<end && messages[index]?.tone === "tool") index++;
     // A turn can start with file reads. Use its recorded speaker, even if the model has since changed.
     const next = messages[index];
     if (!collapsible && !previousAuthor && next && !next.botId && !next.subagent && isReply(next)) {
       rows.push(<AssistantHeading key={"heading-" + message.id} author={next.author} meta={next.meta} />);
       previousAuthor = next.author ?? defaultAssistant;
     }
-    rows.push(<ToolGroup focusIndex={focusIndex} key={message.id} messages={messages.slice(start, index)}
+    rows.push(<ToolGroup retryWeb={retryWeb} focusIndex={focusIndex} key={message.id} messages={messages.slice(start, index)}
       running={running && index === messages.length} active={running} start={start} collapsible={collapsible} />);
   }
 
   return <>
-    {first > 0 && <button type="button" className="history-earlier" onClick={event => {
+    {first > 0 && <button type="button" className="history-earlier" ref={startNode} onClick={event => {
+      if(messages.length>PAGE_SIZE*3){shift(-PAGE_SIZE);return}
       const element = event.currentTarget.closest<HTMLElement>(".conversation");
       if (element) anchor.current = { element, bottom: element.scrollHeight - element.scrollTop };
       const next = Math.max(0, first - PAGE_SIZE);
@@ -125,6 +166,7 @@ export const ConversationHistory = memo(function ConversationHistory({ focusInde
       setFirstLoaded(next);
     }}>加载更早的消息 <span>剩余 {first} 条</span></button>}
     {rows}
+    {end<messages.length&&<button type="button" ref={endNode} className="history-earlier" onClick={()=>shift(PAGE_SIZE)}>加载后续消息 · {messages.length-end}</button>}
   </>;
 });
 
@@ -141,7 +183,7 @@ function formatGroupDuration(calls: ToolCall[], liveNow?: number): string | unde
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
-function ToolGroup({ focusIndex, messages, start, running, active }: HistoryProps & { start: number; active: boolean }) {
+const ToolGroup = memo(function ToolGroup({ retryWeb, focusIndex, messages, start, running, active }: HistoryProps & { start: number; active: boolean }) {
   const focused = focusIndex !== undefined && focusIndex >= start && focusIndex < start + messages.length;
   const [manual, setManual] = useState<boolean | undefined>(focused ? true : undefined);
   const [now, setNow] = useState<number>(() => Date.now());
@@ -182,9 +224,15 @@ function ToolGroup({ focusIndex, messages, start, running, active }: HistoryProp
       {running && <span className="history-tools-live">运行中</span>}
     </button>
     {expanded && <div className="history-tools-list">
-      {messages.map((message, index) => message.tool
-        ? <ToolCallRow key={message.id} call={message.tool} active={active} index={start + index} />
-        : <TranscriptMessage key={message.id} message={message} index={start + index} />)}
+      <ToolHistoryList messages={messages} start={start} active={active} focusIndex={focusIndex} retryWeb={retryWeb}/>
     </div>}
   </section>;
-}
+}, (prev, next) =>
+  prev.start === next.start &&
+  prev.running === next.running &&
+  prev.active === next.active &&
+  prev.focusIndex === next.focusIndex &&
+  prev.retryWeb === next.retryWeb &&
+  prev.messages.length === next.messages.length &&
+  prev.messages.every((item, idx) => item === next.messages[idx])
+);

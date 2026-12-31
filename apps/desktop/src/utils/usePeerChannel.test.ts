@@ -80,3 +80,18 @@ it("shares recent changed paths without transcript or cross-project history", ()
   expect(a.guide).not.toContain("d.ts");
   expect(a.guide).not.toContain("不要外发");
 });
+
+it("keeps separate sender budgets and alerts both agents after many file conflicts", async () => {
+  const { join, send } = setup();
+  const a = join("a");
+  const b = join("b");
+  act(() => {
+    for (let i = 0; i < 6; i++) {
+      a.observe({type:"text_delta",text:"[[协作:A2:进度" + i + "]]\n[[占用:" + i + ".ts]]\n"});
+      b.observe({type:"text_delta",text:"[[占用:" + i + ".ts]]\n"});
+    }
+    b.observe({type:"text_delta",text:"[[协作:A1:收到变更]]\n"});
+  });
+  await waitFor(() => expect(send).toHaveBeenCalledWith("a", expect.stringContaining("收到变更")));
+  for (const id of ["a","b"]) await waitFor(() => expect(send).toHaveBeenCalledWith(id, expect.stringContaining("5.ts")));
+});

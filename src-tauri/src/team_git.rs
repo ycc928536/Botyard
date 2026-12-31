@@ -30,12 +30,16 @@ fn clean(root: &Path) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn team_base(cwd: String) -> Result<String, String> {
-    let root = git_repository_root(&cwd)?;
-    if root != Path::new(&cwd).canonicalize().map_err(|e| e.to_string())? {
-        return Err("请关联 Git 仓库根目录后再开启隔离协作。".into());
-    }
-    clean(&root)?;
-    tree(&root)
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = git_repository_root(&cwd)?;
+        if root != Path::new(&cwd).canonicalize().map_err(|e| e.to_string())? {
+            return Err("请关联 Git 仓库根目录后再开启隔离协作。".into());
+        }
+        clean(&root)?;
+        tree(&root)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn patch(root: &Path, base: &str, trees: &[String]) -> Result<(Vec<String>, Vec<u8>), String> {
@@ -100,8 +104,11 @@ fn apply(root: &Path, bytes: &[u8], check: bool) -> Result<(), String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
-    let sent = child.stdin.take().unwrap().write_all(bytes);
+    let mut stdin = child.stdin.take().ok_or_else(|| "无法打开 git stdin".to_string())?;
+    let owned_bytes = bytes.to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&owned_bytes));
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let sent = writer.join().map_err(|_| "写入补丁线程失败".to_string())?;
     if !out.status.success() {
         return Err(format!(
             "补丁无法安全合并：{}",
@@ -120,33 +127,41 @@ pub async fn team_patch(
     publish: bool,
     preview: bool,
 ) -> Result<Vec<String>, String> {
-    let root = git_repository_root(&cwd)?;
-    if root != Path::new(&cwd).canonicalize().map_err(|e| e.to_string())? {
-        return Err("合并目标必须是仓库根目录".into());
-    }
-    if publish {
-        clean(&root)?;
-        if tree(&root)? != base {
-            return Err("项目基线已改变，取消合并".into());
+    let tasks = if publish { None } else { Some(task_worktrees_root(&app)?) };
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = git_repository_root(&cwd)?;
+        if root != Path::new(&cwd).canonicalize().map_err(|e| e.to_string())? {
+            return Err("合并目标必须是仓库根目录".into());
         }
-    } else {
-        let tasks = task_worktrees_root(&app)?;
-        ensure_isolated_task_worktree(&tasks, &cwd)?;
-        if super::checkpoint::team_snapshot(&tasks, &cwd)? != base {
-            return Err("临时工作区已变化，取消合并".into());
+        if publish {
+            clean(&root)?;
+            if tree(&root)? != base {
+                return Err("项目基线已改变，取消合并".into());
+            }
+        } else {
+            let tasks = tasks.ok_or_else(|| "工作区路径不可用".to_string())?;
+            ensure_isolated_task_worktree(&tasks, &cwd)?;
+            if super::checkpoint::team_snapshot(&tasks, &cwd)? != base {
+                return Err("临时工作区已变化，取消合并".into());
+            }
         }
-    }
-    let (paths, bytes) = patch(&root, &base, &trees)?;
-    apply(&root, &bytes, true)?;
-    if !preview {
-        apply(&root, &bytes, false)?;
-    }
-    Ok(paths)
+        let (paths, bytes) = patch(&root, &base, &trees)?;
+        apply(&root, &bytes, true)?;
+        if !preview {
+            apply(&root, &bytes, false)?;
+        }
+        Ok(paths)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 pub async fn team_snapshot(app: tauri::AppHandle, cwd: String) -> Result<String, String> {
-    super::checkpoint::team_snapshot(&task_worktrees_root(&app)?, &cwd)
+    let tasks = task_worktrees_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || super::checkpoint::team_snapshot(&tasks, &cwd))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

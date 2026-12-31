@@ -14,6 +14,7 @@ export type BotPolicy = {
   inputLimit?: number;
   usd?: number;
   learn?: boolean;
+  publicWeb?: boolean;
 };
 
 export function cleanPolicy(value: unknown): BotPolicy | undefined {
@@ -28,6 +29,7 @@ export function cleanPolicy(value: unknown): BotPolicy | undefined {
   if (Array.isArray(x.servers)) p.servers = x.servers.filter(id => typeof id === "string");
   if (x.inputLimit && Number.isSafeInteger(x.inputLimit) && x.inputLimit > 0) p.inputLimit = x.inputLimit;
   if (x.usd && Number.isFinite(x.usd) && x.usd > 0) p.usd = x.usd;
+  if (x.publicWeb === true) p.publicWeb = true;
   if (x.learn === true) p.learn = true;
   return Object.keys(p).length ? p : undefined;
 }

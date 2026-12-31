@@ -1,3 +1,5 @@
+import {estimate} from "./ContextPanel";
+import {useStableCallback} from "../utils/useStableCallback";
 import { useSkillSuggestions, type SkillContext } from "./useSkillSuggestions";
 import "./composer.css";
 import { BotAvatar } from "./BotAvatar";
@@ -48,6 +50,7 @@ function parentHint(reference: string) {
 }
 
 type ComposerProps = {
+  schedule?:(at:number)=>void;
   skillContext?: SkillContext;
   /** Workspace directory used for `@` fuzzy file search. */
   cwd?: string;
@@ -85,7 +88,7 @@ type ComposerProps = {
 };
 
 export function Composer({
-  cwd,
+  cwd,schedule,
   value,
   contextReferences,
   disabled = false,
@@ -104,6 +107,28 @@ export function Composer({
   const [isContextDialogOpen, setIsContextDialogOpen] = useState(false);
   const [isContextMenuOpen, setIsContextMenuOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [attachment,attach]=useState("");
+  const prefix=attachment&&value.startsWith(attachment)?attachment:"";
+  const [time,setTime]=useState("");
+  const [choosing,choose]=useState(false);
+  const tokens=useMemo(()=>estimate(value),[value]);
+  type Recognition={lang:string;onresult:(e:{results:{transcript:string}[][]})=>void;onerror:()=>void;onend:()=>void;start:()=>void;abort:()=>void};
+  const Voice=(window as Window & {webkitSpeechRecognition?:new()=>Recognition}).webkitSpeechRecognition;
+  const mic=useRef<Recognition|null>(null);
+  const [listening,listen]=useState(false);
+  const appendVoice=useStableCallback((text:string)=>{if(!disabled)onChange(value+text)});
+  useEffect(()=>()=>{mic.current?.abort()},[]);
+  function dictate(){
+    editor.current?.focus();
+    if(!Voice){window.alert("请使用 macOS 听写快捷键，在系统设置 → 键盘 → 听写中启用。");return}
+    if(listening){mic.current?.abort();return}
+    const speech=new Voice();mic.current=speech;speech.lang="zh-CN";
+    speech.onresult=e=>appendVoice(e.results[0][0].transcript);
+    speech.onerror=()=>{listen(false);window.alert("语音识别不可用，请检查麦克风权限或使用系统听写。")};
+    speech.onend=()=>listen(false);
+    try{speech.start();listen(true)}catch{listen(false)}
+  }
+  useEffect(()=>{if(attachment&&!prefix)attach("")},[prefix,attachment]);
   const [dragging, setDragging] = useState(false);
   const [fileMatches, setFileMatches] = useState<string[]>([]);
   const dragDepth = useRef(0);
@@ -413,6 +438,10 @@ export function Composer({
 
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
     const images = imageFilesFromClipboard(event.clipboardData);
+    const pasted=event.clipboardData.getData?.("text/plain")??"";
+    if(!disabled&&!images.length&&!value&&pasted.length>=2000){
+      event.preventDefault();attach(pasted+"\n");onChange(pasted+"\n");return;
+    }
     if (images.length === 0 || disabled) return;
     event.preventDefault();
     for (const image of images) {
@@ -518,6 +547,12 @@ export function Composer({
             ))}
           </div>
         ) : null}
+        {prefix&&<details className="paste-preview"><summary>粘贴文本 · {prefix.length-1} 字符</summary>
+          <button type="button" onClick={()=>attach("")}>展开编辑</button>
+          <button type="button" onClick={()=>{onChange(value.slice(prefix.length));attach("")}}>移除</button><pre>{prefix}</pre></details>}
+        {choosing&&schedule&&<div className="reading-bar"><input aria-label="发送时间" type="datetime-local" value={time} onChange={e=>setTime(e.target.value)}/>
+          <button type="button" disabled={!canSubmit||!(Date.parse(time)>Date.now())} onClick={()=>{schedule(Date.parse(time));choose(false)}}>加入定时队列</button>
+          <small>应用运行中按队列顺序发送</small></div>}
         <div className="composer-editor-wrap">
           {activeGhost && (
             <div className="composer-ghost" aria-hidden="true">
@@ -533,15 +568,15 @@ export function Composer({
             placeholder={chatOnly ? "输入消息，也可以粘贴图片" : skillContext ? "描述任务，输入 / 搜索技能，或添加文件作为上下文" : "描述任务、提出问题，或添加文件作为上下文"}
             rows={1}
             disabled={disabled}
-            value={value}
+            value={value.slice(prefix.length)}
             aria-controls={suggestions.length ? "group-mentions" : undefined}
             aria-activedescendant={suggestions.length ? "member-option-" + selected : undefined}
             onBlur={() => setCaret(-1)}
-            onSelect={e => setCaret(e.currentTarget.selectionStart)}
+            onSelect={e => setCaret(e.currentTarget.selectionStart+prefix.length)}
             onChange={event => {
-              setCaret(event.target.selectionStart);
+              setCaret(event.target.selectionStart+prefix.length);
               setChoice(0);
-              onChange(event.target.value);
+              onChange(prefix+event.target.value);
             }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
@@ -557,7 +592,7 @@ export function Composer({
             </> : item.kind === "prompt" ? <>
               <strong>/{item.name}</strong><small className="skill-summary">模板 · {item.description}</small>
             </> : item.kind === "file" ? <>
-              <FileTypeIcon path={item.path} />
+              {item.path.endsWith("/")?<FolderIcon size={14}/>:<FileTypeIcon path={item.path} />}
               <strong>{fileNameFromPath(item.path)}</strong>
               <small className="file-mention-dir">{parentHint(item.path) || item.path}</small>
             </> : <>
@@ -643,6 +678,11 @@ export function Composer({
             )}
           </div>
           <div className="composer-right">
+            {tokens>0&&<small className="token-guess" title="仅估算输入文本，不包含附件和历史消息">≈{tokens} tokens</small>}
+            {schedule&&<button type="button" className="mini-control" title="定时发送" aria-label="定时发送" aria-pressed={choosing} onClick={()=>choose(!choosing)}>◷</button>}
+            <button type="button" className="mini-control" title="语音输入" aria-label="语音输入" aria-pressed={listening} disabled={disabled} onClick={dictate}>
+              <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="7" y="2" width="6" height="10" rx="3"/><path d="M4 9a6 6 0 0 0 12 0M10 15v4M7 19h6"/></svg>
+            </button>
             {onStop && !disabled && (
               <span className="composer-hint">{steerEnabled ? "Enter 直接发送 · ⌘/Ctrl ↵ 打断" : queueEnabled ? "Enter 排队 · ⌘/Ctrl ↵ 打断" : "Enter 打断并发送"}</span>
             )}

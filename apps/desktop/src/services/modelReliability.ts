@@ -114,3 +114,33 @@ export async function probeModel(client:AgentClient,profile:Connection,threadId:
     })]);
   } finally {clearTimeout(timer);}
 }
+
+// Retry one transient failure before the SDK has produced work. Never replay a tool or partial reply.
+export function retryConnection(client: AgentClient, cancelled: () => boolean,
+  countdown: (until?: number) => void): AgentClient {
+  const transient = (reason?: string) => reason === "模型服务暂不可用" || reason === "模型请求超时";
+  return { ...client, async *submit(input) {
+    let started = false;
+    let retry = false;
+    try {
+      for await (const event of client.submit(input)) {
+        if (!started && transient(failure(event))) { retry = true; break; }
+        if (event.type !== "session_start" && !isHostNotice(event)) started = true;
+        yield event;
+      }
+    } catch (error) {
+      if (started || !transient(modelFailure(String(error)))) throw error;
+      retry = true;
+    }
+    if (!retry || cancelled()) return;
+    countdown(Date.now() + 3000);
+    try {
+      for (let n = 0; n < 12 && !cancelled(); n++) await new Promise(resolve => setTimeout(resolve,250));
+      // An offline machine cannot use the single safe retry yet.
+      for(let n=0;n<240 && !cancelled() && typeof navigator!=="undefined" && navigator.onLine===false;n++){
+        await new Promise(resolve=>setTimeout(resolve,250));
+      }
+    } finally { countdown(); }
+    if (!cancelled()) yield* client.submit(input);
+  }};
+}

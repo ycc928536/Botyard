@@ -76,6 +76,7 @@ describe("team execution", () => {
   });
 
   it("keeps the pending plan's 确认并执行 button visible and clickable while the right panel is closed", async () => {
+    localStorage.setItem("botyard.panel.v2", JSON.stringify({ open: false, tab: "overview" }));
     await setup("confirm");
     await screen.findByLabelText("任务输入");
     fireEvent.change(screen.getByLabelText("任务输入"), {target:{value: "@开发工程师 检查实现"}});

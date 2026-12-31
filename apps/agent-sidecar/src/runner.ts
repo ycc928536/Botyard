@@ -162,6 +162,10 @@ export function createSdkQueryArgs(
     }
   if (isProjectFree(request)) {
     if (!isolatedCwd) throw new Error("无项目会话需要独立的临时目录。");
+    // Project-free research stays in the same temporary sandbox as plain chat.
+    const web = ["WebSearch", "WebFetch"].filter(name =>
+      request.publicWebTools?.includes(name) && !request.disallowedTools?.some(rule =>
+        rule === "*" || rule === name || rule.startsWith(name + "(")));
     // Only carry model options and the preassembled Bot instructions/memory.
     // Never merge sdkOptions, session state, plugins or filesystem settings here.
     return {
@@ -178,17 +182,17 @@ export function createSdkQueryArgs(
         effort: request.effort,
         maxBudgetUsd: request.maxBudgetUsd,
         maxThinkingTokens: request.maxThinkingTokens,
-        tools: [],
-        allowedTools: [],
+        tools: web,
+        allowedTools: web,
         mcpServers: {},
         strictMcpConfig: true,
         settingSources: [],
         skills: [],
         persistSession: false,
         permissionMode: "default",
-        canUseTool: async () => ({
-          behavior: "deny", message: "无项目会话不允许使用工具。", decisionClassification: "user_reject"
-        }),
+        canUseTool: async (name, input) => web.includes(name)
+          ? { behavior: "allow", updatedInput: input, decisionClassification: "user_temporary" }
+          : { behavior: "deny", message: "该工具未获当前会话授权。", decisionClassification: "user_reject" },
       }
     };
   }
@@ -203,7 +207,7 @@ export function createSdkQueryArgs(
       maxTurns: request.maxTurns,
       allowedTools: request.allowedTools,
       disallowedTools: request.disallowedTools,
-      permissionMode: request.permissionMode,
+      permissionMode: request.permissionMode === "bypassPermissions" ? "default" : request.permissionMode,
       systemPrompt: request.systemPrompt,
       mcpServers: request.mcpServers,
       ...advancedSdkOptions(request),
@@ -517,7 +521,47 @@ function mapStreamEvent(
     pendingToolInputs?: Map<string, { json: string; name?: string }>;
   } = {},
 ): ClaudeAgentEvent[] {
-  if (!event || event.type !== "content_block_delta") {
+  if (!event) return [];
+
+  if (event.type === "content_block_start") {
+    const contentBlock = asRecord(event.content_block);
+    const pendingToolInputs = options.pendingToolInputs;
+    if (contentBlock?.type === "tool_use" && pendingToolInputs) {
+      const toolUseId = stringValue(contentBlock.id) ?? (typeof event.index === "number" ? String(event.index) : undefined);
+      const name = stringValue(contentBlock.name);
+      if (toolUseId) {
+        pendingToolInputs.set(toolUseId, { json: "", name });
+      }
+    }
+    return [];
+  }
+
+  if (event.type === "content_block_stop") {
+    const pendingToolInputs = options.pendingToolInputs;
+    if (!pendingToolInputs) return [];
+    const contentBlock = asRecord(event.content_block);
+    const toolUseId =
+      stringValue(contentBlock?.id) ??
+      stringValue(event.content_block_id) ??
+      (typeof event.index === "number" ? String(event.index) : undefined);
+    if (!toolUseId) return [];
+    const pending = pendingToolInputs.get(toolUseId);
+    if (!pending) return [];
+    pendingToolInputs.delete(toolUseId);
+    if (!pending.name) return [];
+    const input = pending.json.trim() ? parseJsonValue(pending.json) : {};
+    if (input === undefined) return [];
+    options.emittedToolUseIds?.add(toolUseId);
+    return [{
+      type: "tool_start",
+      sessionId,
+      toolUseId,
+      name: pending.name,
+      input,
+    }];
+  }
+
+  if (event.type !== "content_block_delta") {
     return [];
   }
 
@@ -549,8 +593,11 @@ function mapStreamEvent(
     };
     pendingToolInputs.set(toolUseId, pending);
 
+    // Avoid O(N^2) JSON.parse on every partial chunk: only attempt parsing when we have
+    // a tool name and the accumulated JSON ends with a closing brace.
+    if (!pending.name || !pending.json.trimEnd().endsWith("}")) return [];
     const input = parseJsonValue(pending.json);
-    if (input === undefined || !pending.name) return [];
+    if (input === undefined) return [];
 
     pendingToolInputs.delete(toolUseId);
     options.emittedToolUseIds?.add(toolUseId);

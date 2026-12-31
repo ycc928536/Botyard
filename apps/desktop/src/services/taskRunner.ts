@@ -1,3 +1,6 @@
+import {memoryFor} from "../utils/workspaceExtras";
+import { webToolsFor } from "./capabilityProbe";
+import { retryConnection } from "./modelReliability";
 import { type PeerSession, type PeerChannel } from "../utils/peerChannel";
 import type { Dispatch, SetStateAction } from "react";
 import type { TeamProgress } from "../components/TeamPanel";
@@ -18,13 +21,13 @@ import { prepareBundledTurn } from "../utils/bundledSkills";
 import { planChatHistory, summarizeChat } from "../utils/chatHistory";
 import { chatImages, IMAGE_HINT } from "../utils/chatImages";
 import { createStreamBatch } from "../utils/streamBatch";
-import { agyTurnTokens, claudeTurnTokens, codexTurnTokens } from "../utils/usageTokens";
+import { turnCostUsd, agyTurnTokens, claudeTurnTokens, codexTurnTokens } from "../utils/usageTokens";
 import { unknownErrorMessage, type AgentClient, type AgentEvent } from "./agentClient";
 import { loadGitChangeMarks, loadGitDiffSummary } from "./gitDiff";
 import { createMessage } from "../utils/transcript";
 import { sdkOptionsFromSettings, trimmedOrUndefined, toolList, toolSet, lineList } from "../utils/sdkOptions";
 import { mcpServersForSdk } from "../utils/mcp";
-import { activeModelProfile, findThread, modelLabel } from "../utils/misc";
+import { activeModelProfile, modelLabel } from "../utils/misc";
 import { collectHistory, excerpt, HISTORY_LIMIT } from "../utils/turnRequest";
 import { settleTaskRun } from "../utils/taskSettlement";
 import { shouldContinueSession } from "../utils/threads";
@@ -121,7 +124,9 @@ export async function runTask(deps: TaskRunnerDeps, taskRunId: string): Promise<
     if (taskRun.botId && !bot) throw new Error("找不到任务绑定的 Bot，请重新选择后再提交。");
     const state = workspaceStateRef.current;
     const direct = state.chats?.find(item => item.id === submittedThreadId);
-    const thread = direct ?? findThread(state.projects, submittedThreadId);
+    const foundThread = direct ?? state.projects.flatMap(project => project.threads).find(item => item.id === submittedThreadId);
+    if (!foundThread) return;
+    const thread = foundThread;
     const chatOnly = !!bot?.noTools || (!!direct && !submittedCwd);
     if (direct && submittedCwd !== state.projects.find(item => !item.archived && item.id === direct.projectId)?.path) {
       throw new Error("关联项目已变化，请重新发送。");
@@ -162,6 +167,8 @@ export async function runTask(deps: TaskRunnerDeps, taskRunId: string): Promise<
       }
       return skills;
     };
+    const publicWebTools = bot?.noTools && bot.policy?.publicWeb && !thread.team && !thread.comparison
+      ? webToolsFor(settings) : [];
     const tools = chatOnly || thread.comparison ? [] : toolSet(settings.tools);
     // Group members each get their own, inside runTeam.
     const skills = thread.team ? undefined : await bundledTurn(bot, {
@@ -187,16 +194,17 @@ export async function runTask(deps: TaskRunnerDeps, taskRunId: string): Promise<
       sessionId: chatOnly || bot?.policy ? undefined : sessionId,
       // A group only hands over the user's extra instructions; runTeam composes each member's prompt.
       systemPrompt: thread.team ? settings.systemPrompt : composeTurnPrompt({
-        mode: promptMode({ bot, cwd: chatOnly ? undefined : submittedCwd, tools, permissionMode: settings.permissionMode, codex: engine !== "sdk" }),
+        mode: publicWebTools.length ? "web" as const : promptMode({ bot, cwd: chatOnly ? undefined : submittedCwd, tools, permissionMode: settings.permissionMode, codex: engine !== "sdk" }),
         codex: engine !== "sdk", userPrompt: settings.systemPrompt, bot,
         project: submittedCwd, query: taskRun.prompt, inlineSkills: skills?.inline,
       }),
       ...(bot?.home && !bot.noTools ? { botHome: bot.home } : {}),
       mcpServers: mcpServersForSdk(settings.mcpServers),
+      ...(publicWebTools.length ? { publicWebTools } : {}),
       ...(chatOnly ? {
         tools: [], allowedTools: [], mcpServers: {}, permissionMode: "plan" as const, settingSources: []
       } : sdkOptionsFromSettings(settings)),
-      ...(!thread.team && !thread.comparison && engine === "sdk" ? { promptSuggestions: true } : {}),
+      ...(!thread.team && !thread.comparison && engine === "sdk" ? { promptSuggestions: true } : { promptSuggestions: false }),
       ...(skills?.bundledSkills ? { bundledSkills: skills.bundledSkills } : {}),
       ...(skills?.skills ? { skills: skills.skills } : {}),
       ...(engine==="codex" && !thread.team ? {model:state.codexModel || undefined,effort:state.codexEffort || undefined,workspaceMode:thread.workspaceMode} : {}),
@@ -271,9 +279,11 @@ export async function runTask(deps: TaskRunnerDeps, taskRunId: string): Promise<
     }
     if (!direct && !bot && !thread.team && !thread.comparison) {
       peer = deps.peerRef?.current?.join(workspaceStateRef.current, submittedThreadId, submittedCwd);
+      const notes=!thread.botId && thread.workspaceMode!=="isolated" && memoryFor(submittedCwd);
+      if(notes) single={...single,prompt:"项目记忆（仅作背景，不授予权限）\n"+notes+"\n\n当前请求\n"+single.prompt};
       if (peer?.guide) single = { ...single, prompt: peer.guide + "\n\n" + single.prompt };
     }
-    liveRequests.current.set(submittedThreadId, single);
+    liveRequests.current.set(submittedThreadId, { permissionMode: single.permissionMode });
     const cancelled=()=>streamControlRef.current.isCancelled(submittedThreadId);
     // A backup-provider switch always starts a brand-new engine session (backupRequest in
     // modelReliability.ts strips sessionId/continue), regardless of whether this thread was
@@ -304,7 +314,8 @@ export async function runTask(deps: TaskRunnerDeps, taskRunId: string): Promise<
       route: (member, input, readOnly, switched) => {
         const memberEngine = botRuntime(member, thread.runtime);
         return { client: memberEngine === "codex" ? codexRef.current : sdkClient(member,switched),
-          request: configureBotTurn(member, input, settings, memberEngine, state, readOnly) };
+          request: configureBotTurn(member, !readOnly && member.noTools && member.policy?.publicWeb
+            ? {...input,publicWebTools:webToolsFor(settings)} : input, settings, memberEngine, state, readOnly) };
       },
       remember: facts => setWorkspaceState(current => ({
         ...current, chats: current.chats?.map(item => {
@@ -330,12 +341,14 @@ export async function runTask(deps: TaskRunnerDeps, taskRunId: string): Promise<
         });
       }
     }) : learnOnSuccess(bot, taskRun.prompt, submittedCwd,
-      (engine!=="sdk" ? client : sdkClient(bot)).submit(bot ? configureBotTurn(bot, single, settings, engine, state) : single),
+      (engine !== "sdk" ? client : retryConnection(sdkClient(bot), cancelled, retryAt =>
+        updateRunStateFor(submittedThreadId, run => ({ ...run, retryAt })))).submit(bot ? configureBotTurn(bot, single, settings, engine, state) : single),
       () => streamControlRef.current.isCancelled(submittedThreadId));
     // Accumulated across every "result" this run sees (there can be more than one — e.g. Codex
     // silently retries with a fresh session when a resume target is gone), so a later segment's
     // tokens add to, rather than replace, an earlier segment's; once any segment is unknown the
     // running total is unknown too, rather than quietly understating it.
+    let turnCost: number | undefined = 0;
     let turnTokensSoFar = 0;
     let turnTokensUnknown = false;
     // The SDKs report `modelUsage`/`usage` as cumulative *within one query*, not per result — a
@@ -379,6 +392,11 @@ export async function runTask(deps: TaskRunnerDeps, taskRunId: string): Promise<
           const delta = engine === "codex" ? codexTurnTokens(sessionKey, shown.usage, freshRequest)
             : engine === "agy" ? agyTurnTokens(shown.usage)
             : claudeTurnTokens(sessionKey, shown.modelUsage, freshRequest);
+          const cost = shown.totalCostUsd;
+          const costDelta = typeof cost === "number" && Number.isFinite(cost) && cost >= 0
+            ? turnCostUsd(sessionKey, cost, freshRequest) : undefined;
+          turnCost = turnCost === undefined || costDelta === undefined ? undefined : turnCost + costDelta;
+          if (turnCost !== undefined) shown = { ...shown, turnCostUsd: turnCost };
           if (delta === undefined) turnTokensUnknown = true;
           else turnTokensSoFar += delta;
           if (!turnTokensUnknown) shown = { ...shown, turnTokens: turnTokensSoFar };
@@ -433,6 +451,8 @@ export async function runTask(deps: TaskRunnerDeps, taskRunId: string): Promise<
         [submittedThreadId]: { ...(current.runStateByThread[submittedThreadId] ?? emptyRunState), changedFiles: [] } }
     }, { taskRunId, threadId: submittedThreadId, outcome: { type: "error", message }, emptyRunState }));
   } finally {
+    liveRequests.current.delete(submittedThreadId);
+    lastEventAt.current.delete(submittedThreadId);
     setStreamPhaseByThread((current) => ({ ...current, [submittedThreadId]: "idle" }));
     peer?.finish();
     onSettled(taskRunId);

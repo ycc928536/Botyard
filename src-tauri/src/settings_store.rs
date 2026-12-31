@@ -386,6 +386,24 @@ fn json_error(error: serde_json::Error) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(error.into())
 }
 
+/// Collects serialized workspace metadata and only conversations mentioning pasted attachments,
+/// avoiding full deserialization/re-serialization of every transcript at startup.
+pub fn load_attachment_references_from_path(path: impl AsRef<Path>) -> rusqlite::Result<Option<String>> {
+    let connection = open_settings_database(path)?;
+    let Some(state_json) = read_json_value(&connection, "workspace_state")? else {
+        return Ok(None);
+    };
+    let mut references = state_json;
+    let mut statement = connection.prepare("SELECT value FROM conversations WHERE value LIKE '%paste-%'")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let value: String = row.get(0)?;
+        references.push('\n');
+        references.push_str(&value);
+    }
+    Ok(Some(references))
+}
+
 pub fn load_workspace_state_from_path(path: impl AsRef<Path>) -> rusqlite::Result<Option<Value>> {
     let mut connection = open_settings_database(path)?;
     // One snapshot, so a save in between cannot mix old and new parts.
@@ -478,6 +496,8 @@ fn open_settings_database(path: impl AsRef<Path>) -> rusqlite::Result<rusqlite::
     }
 
     let connection = rusqlite::Connection::open(path)?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    let _ = connection.pragma_update(None, "journal_mode", "WAL");
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS app_settings (
             key TEXT PRIMARY KEY NOT NULL,

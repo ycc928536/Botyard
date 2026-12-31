@@ -92,28 +92,27 @@ describe("App MVP interactions", () => {
     await user.click(screen.getByRole("button",{name:/切换 Bot，当前/}));
     expect(within(dialog).queryByText("编辑")).toBeNull();
     await user.click(within(dialog).getByLabelText("设置 架构规划师"));
-    expect(screen.getByRole("tab",{name:"设置",selected:true})).toBeVisible();
-    expect(screen.queryByRole("tab",{name:"待办"})).toBeNull();
+    const rightPanel = screen.getByRole("complementary", { name: "右侧面板" });
+    expect(within(rightPanel).getByText("Bot 设置")).toBeVisible();
     await user.click(screen.getByRole("button",{name:"复制"}));
     const name=await screen.findByDisplayValue("架构规划师 副本");
-    expect(screen.getAllByRole("tab")).toHaveLength(4);
     expect(screen.getByRole("button",{name:"保存"})).toBeDisabled();
     await user.type(name,"X");
     const confirm=vi.spyOn(window,"confirm").mockReturnValueOnce(false).mockReturnValue(true);
-    const tab=screen.getByRole("tab",{name:"设置"});
-    fireEvent.keyDown(tab,{key:"ArrowRight"});
+    await user.click(within(rightPanel).getByRole("button", { name: /概览/ }));
     await act(async () => {});
     expect(name).toBeVisible();
-    fireEvent.keyDown(tab,{key:"ArrowRight"});
-    await waitFor(() => expect(screen.getByRole("tab",{name:"运行"})).toHaveFocus());
+    await user.click(within(rightPanel).getByRole("button", { name: "切换右侧视图" }));
+    await user.click(screen.getByRole("menuitem", { name: "运行详情" }));
     expect(await screen.findByText("本轮暂无子任务或运行中的进程。")).toBeVisible();
     confirm.mockRestore();
-    await user.click(screen.getByRole("tab",{name:"待办"}));
+    await user.click(within(rightPanel).getByRole("button", { name: "切换右侧视图" }));
+    await user.click(screen.getByRole("menuitem", { name: "待办" }));
     await user.click(screen.getByRole("button", { name: /普通对话/ }));
     await user.click(within(screen.getByRole("complementary", { name: "会话侧栏" })).getByTitle("新对话"));
-    // The right panel is one shared surface now: leaving the bot's tabs behind, it falls
-    // back to the new plain thread's own first tab instead of closing.
-    expect(screen.getByRole("tab", { name: "变更", selected: true })).toBeVisible();
+    // The right panel is one shared surface now: leaving the bot's sections behind, it falls
+    // back to the new plain thread's overview instead of closing.
+    expect(within(screen.getByRole("complementary", { name: "右侧面板" })).getByText("概览")).toBeVisible();
     expect(screen.getByRole("complementary", { name: "右侧面板" })).toBeVisible();
   });
 
@@ -128,7 +127,8 @@ describe("App MVP interactions", () => {
     changeField("名称","质量检查");
     changeField("角色指令","测试");
     fireEvent.click(within(dialog).getByText("保存并使用"));
-    expect(await screen.findByRole("tab",{name:"设置",selected:true})).toBeVisible();
+    const createdPanel = await screen.findByRole("complementary", { name: "右侧面板" });
+    expect(within(createdPanel).getByText("Bot 设置")).toBeVisible();
     expect(screen.getByLabelText("名称")).toHaveValue("质量检查");
   });
 
@@ -194,8 +194,11 @@ describe("App MVP interactions", () => {
     expect(screen.getByDisplayValue("改了但没保存")).toBeInTheDocument();
 
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
-    await user.click(screen.getByRole("tab", { name: "运行" }));
-    await user.click(screen.getByRole("tab", { name: "设置" }));
+    const panel = screen.getByRole("complementary", { name: "右侧面板" });
+    await user.click(within(panel).getByRole("button", { name: "切换右侧视图" }));
+    await user.click(screen.getByRole("menuitem", { name: "运行详情" }));
+    await user.click(within(panel).getByRole("button", { name: "切换右侧视图" }));
+    await user.click(screen.getByRole("menuitem", { name: "Bot 设置" }));
     confirm.mockRestore();
 
     await screen.findByText("架构规划师 · 运行配置");
@@ -284,10 +287,11 @@ describe("App MVP interactions", () => {
       }));
       await user.click(screen.getByRole("button", { name: /Bot · 群聊/ }));
       await user.click(await screen.findByRole("button",{name:"1 个需要你，打开待办"}));
-      expect(screen.getByRole("tab",{name:/待办/,selected:true})).toBeVisible();
+      const todoPanel = screen.getByRole("complementary", { name: "右侧面板" });
+      expect(within(todoPanel).getByText("待办")).toBeVisible();
       await user.click(screen.getByRole("button",{name:"确认发布"}));
       expect(await screen.findByText("确认发布",{selector:".conversation *:not(button)"})).toBeVisible();
-      expect(screen.getByRole("tab",{name:/待办/,selected:true})).toBeVisible();
+      expect(within(todoPanel).getByText("待办")).toBeVisible();
     } finally {
       delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     }
@@ -332,7 +336,7 @@ describe("App MVP interactions", () => {
 
     await user.click(screen.getByRole("button", { name: "运行设置" }));
 
-    expect(screen.getByRole("dialog", { name: "设置中心" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "设置中心" })).toBeInTheDocument();
     expect(screen.queryByRole("complementary", { name: "运行配置" })).not.toBeInTheDocument();
   });
 
@@ -340,7 +344,7 @@ describe("App MVP interactions", () => {
     const user = userEvent.setup();
     render(<App agentClient={createStreamingClient([])} />);
     await user.click(screen.getByRole("button", { name: "运行设置" }));
-    const search = screen.getByLabelText("搜索设置");
+    const search = await screen.findByLabelText("搜索设置");
     await user.type(search, "樱粉{Enter}");
     expect(screen.getByRole("button", { name: "樱粉" })).toHaveFocus();
     expect(screen.getByRole("button", { name: "羊皮纸" })).toHaveAttribute("aria-pressed", "true");
@@ -360,7 +364,7 @@ describe("App MVP interactions", () => {
       const { container } = render(<App agentClient={createStreamingClient([])} />);
       const root = container.querySelector(".codex-window");
       await user.click(screen.getByRole("button", { name: "运行设置" }));
-      await user.click(screen.getByRole("tab", { name: "外观" }));
+      await user.click(await screen.findByRole("tab", { name: "外观" }));
       await user.click(screen.getByRole("button", { name: "素白" }));
       await user.click(screen.getByRole("radio", { name: "跟随系统" }));
       expect(root).toHaveAttribute("data-theme", "paper");
@@ -388,7 +392,7 @@ describe("App MVP interactions", () => {
 
     await user.click(screen.getByRole("button", { name: "运行设置" }));
 
-    const dialog = screen.getByRole("dialog", { name: "设置中心" });
+    const dialog = await screen.findByRole("dialog", { name: "设置中心" });
     expect(dialog).toBeInTheDocument();
     expect(dialog).toHaveClass("settings-center");
     expect(screen.getByRole("tab", { name: "模型" })).toHaveAttribute("aria-selected", "true");
@@ -460,7 +464,7 @@ describe("App MVP interactions", () => {
     render(<App agentClient={createStreamingClient([])} />);
 
     await user.click(screen.getByRole("button", { name: "运行设置" }));
-    await user.click(screen.getByRole("tab", { name: "运行" }));
+    await user.click(await screen.findByRole("tab", { name: "运行" }));
 
     expect(screen.getByRole("heading", { name: "基础运行" })).toBeInTheDocument();
     expect(screen.queryByLabelText("Raw SDK Options JSON")).not.toBeInTheDocument();
@@ -543,8 +547,9 @@ describe("App MVP interactions", () => {
     await user.click(screen.getByRole("button", { name: "发送消息" }));
     expect(await screen.findByText(/sidecar unavailable/)).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "运行详情" }));
-    const panel = screen.getByRole("complementary", { name: "运行详情" });
+    const conversation = screen.getByRole("region", { name: "对话内容" });
+    await user.click(within(conversation).getByRole("button", { name: "运行详情" }));
+    const panel = await screen.findByRole("complementary", { name: "运行详情" });
     expect(within(panel).getByText("details-session")).toBeInTheDocument();
     expect(within(panel).getByRole("button", { name: "工具1" })).toBeInTheDocument();
     expect(within(panel).getByRole("button", { name: "审批1" })).toBeInTheDocument();
@@ -552,7 +557,7 @@ describe("App MVP interactions", () => {
     expect(within(panel).getByText("调用工具").parentElement).toHaveTextContent("Read");
     expect(within(panel).getByText("请求审批").parentElement).toHaveTextContent("Bash");
     // Asking again from the error card keeps the panel open.
-    await user.click(screen.getByRole("button", { name: "运行详情" }));
+    await user.click(within(conversation).getByRole("button", { name: "运行详情" }));
     expect(panel).toBeInTheDocument();
   });
 
@@ -570,31 +575,33 @@ describe("App MVP interactions", () => {
     HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) { this.removeAttribute("open"); };
     const toggleRunDetails = async () => {
       await user.click(screen.getByRole("button", { name: "搜索" }));
-      await user.type(screen.getByRole("combobox", { name: "搜索" }), "运行{Enter}");
+      await user.type(await screen.findByRole("combobox", { name: "搜索" }), "运行{Enter}");
     };
 
     await openFilesTab(user);
     expect(fileEditorButton).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("选择左侧文件进行编辑")).toBeInTheDocument();
+    expect(await screen.findByText("选择左侧文件进行编辑")).toBeInTheDocument();
     expect(screen.queryByRole("complementary", { name: "运行详情" })).not.toBeInTheDocument();
     const tools = screen.getByRole("complementary", { name: "右侧面板" });
-    await user.click(within(tools).getByRole("tab", { name: "变更" }));
+    await user.click(within(tools).getByRole("button", { name: "切换右侧视图" }));
+    await user.click(screen.getByRole("menuitem", { name: "审查" }));
     expect(within(tools).getByText("本轮暂无文件变更")).toBeVisible();
     expect(screen.getByRole("textbox", { name: "任务输入" })).toBeEnabled();
-    await user.click(within(tools).getByRole("tab", { name: "文件" }));
+    await user.click(within(tools).getByRole("button", { name: "切换右侧视图" }));
+    await user.click(screen.getByRole("menuitem", { name: "文件" }));
     expect(within(tools).getByRole("tree", { name: "项目文件" })).toBeVisible();
 
     await toggleRunDetails();
     expect(fileEditorButton).toHaveAttribute("aria-pressed", "true");
     expect(fileEditorButton).toHaveAccessibleName("右侧面板");
     expect(screen.queryByText("选择左侧文件进行编辑")).not.toBeInTheDocument();
-    expect(screen.getByRole("complementary", { name: "运行详情" })).toBeInTheDocument();
+    expect(await screen.findByRole("complementary", { name: "运行详情" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "关闭右侧面板" }));
-    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "右侧面板" })).toBeNull();
     await openFilesTab(user);
     expect(fileEditorButton).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("选择左侧文件进行编辑")).toBeInTheDocument();
+    expect(await screen.findByText("选择左侧文件进行编辑")).toBeInTheDocument();
     expect(screen.queryByRole("complementary", { name: "运行详情" })).not.toBeInTheDocument();
     HTMLDialogElement.prototype.showModal = originalShowModal;
     HTMLDialogElement.prototype.close = originalClose;
@@ -609,13 +616,14 @@ describe("App MVP interactions", () => {
 
     await openFilesTab(user);
     const tools = screen.getByRole("complementary", { name: "右侧面板" });
-    await user.click(within(tools).getByRole("tab", { name: "变更" }));
-    expect(within(tools).getByRole("tab", { name: "变更", selected: true })).toBeInTheDocument();
+    await user.click(within(tools).getByRole("button", { name: "切换右侧视图" }));
+    await user.click(screen.getByRole("menuitem", { name: "审查" }));
+    expect(within(tools).getByText("审查")).toBeInTheDocument();
 
     await openFilesTab(user);
 
     expect(screen.getByRole("complementary", { name: "右侧面板" })).toBeInTheDocument();
-    expect(within(tools).getByRole("tab", { name: "文件", selected: true })).toBeInTheDocument();
+    expect(within(tools).getByText("文件")).toBeInTheDocument();
     expect(within(tools).getByRole("tree", { name: "项目文件" })).toBeVisible();
   });
 
@@ -697,7 +705,7 @@ describe("App MVP interactions", () => {
     render(<App agentClient={client} />);
 
     await user.click(screen.getByRole("button", { name: "运行设置" }));
-    await user.click(screen.getByRole("tab", { name: "运行" }));
+    await user.click(await screen.findByRole("tab", { name: "运行" }));
 
     await user.click(screen.getByRole("tab", { name: "Skills 技能" }));
     await user.click(screen.getByRole("button", { name: "指定列表" }));
@@ -731,7 +739,7 @@ describe("App MVP interactions", () => {
     render(<App agentClient={client} />);
 
     await user.click(screen.getByRole("button", { name: "运行设置" }));
-    await user.click(screen.getByRole("tab", { name: "运行" }));
+    await user.click(await screen.findByRole("tab", { name: "运行" }));
     await user.click(screen.getByRole("tab", { name: "工具与子 Agent" }));
     await user.type(screen.getByLabelText("附加目录"), "/workspace/shared\n/workspace/docs");
     await user.clear(screen.getByLabelText("内置工具集"));
@@ -1405,7 +1413,7 @@ describe("App MVP interactions", () => {
     render(<App agentClient={client} />);
 
     await user.click(screen.getByRole("button", { name: "运行设置" }));
-    await user.click(screen.getByRole("tab", { name: "运行" }));
+    await user.click(await screen.findByRole("tab", { name: "运行" }));
     await user.type(screen.getByLabelText("附加系统提示"), "所有回答先给风险，再给方案。");
     await user.click(screen.getByLabelText("关闭运行设置"));
 
@@ -1588,7 +1596,7 @@ describe("App MVP interactions", () => {
     render(<App agentClient={client} />);
 
     await user.click(await screen.findByRole("button", { name: "当前模型 Claude Official" }));
-    expect(screen.getByRole("dialog", { name: "模型切换" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "模型切换" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /启用 DeepSeek/ }));
     await user.type(screen.getByPlaceholderText("描述任务、提出问题，或添加文件作为上下文"), "用 deepseek 跑");
@@ -1851,7 +1859,11 @@ describe("App MVP interactions", () => {
       { type: "result", subtype: "success", result: "新增文档 `" + path + "`" }
     ])} />);
     await user.type(screen.getByLabelText("任务输入"), "查看文档{Enter}");
-    await user.click(await screen.findByTitle(path + " · 点击预览"));
+    const link = await screen.findByTitle(path + " · 点击预览");
+    fireEvent.contextMenu(link);
+    await user.click(screen.getByRole("menuitem", { name: "在访达中显示" }));
+    expect(invokeMock).toHaveBeenCalledWith("reveal_project_file", expect.objectContaining({ path }));
+    await user.click(link);
     expect(await screen.findByText("排查文档预览")).toBeVisible();
     expect(invokeMock).toHaveBeenCalledWith("read_referenced_file", expect.objectContaining({ path }));
   });
@@ -2140,7 +2152,7 @@ it("queues a follow-up without interruption and forks from a search result", asy
   HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.setAttribute("open", ""); };
   HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) { this.removeAttribute("open"); };
   await user.click(screen.getByRole("button",{name:"搜索"}));
-  const dialog=screen.getByRole("dialog",{name:"搜索会话、消息和操作"});
+  const dialog=await screen.findByRole("dialog",{name:"搜索会话、消息和操作"});
   await user.type(within(dialog).getByRole("combobox",{name:"搜索"}),"reply-1");
   expect(within(dialog).getByRole("combobox",{name:"搜索"})).toHaveValue("reply-1");
   await user.click(await within(dialog).findByText(/reply-1/));
@@ -2266,7 +2278,7 @@ it("restores a saved group plan from the task center, waits for confirmation and
   render(<App agentClient={{submit}}/>);
   await screen.findByRole("button",{name:"查看待确认分工"});
   await user.click(screen.getByRole("button",{name: "任务"}));
-  const tasksPage=screen.getByLabelText("任务页");
+  const tasksPage=await screen.findByLabelText("任务页");
   await user.click(within(tasksPage).getByRole("button",{name:"查看待确认分工"}));
   const accept=await screen.findByRole("button",{name:"确认并执行"});
   await waitFor(()=>expect(accept).toBeEnabled());
@@ -2293,9 +2305,8 @@ describe("分工 panel tab", () => {
     const user = userEvent.setup();
     render(<App agentClient={createStreamingClient([])} />);
 
-    await user.click(screen.getByRole("button", { name: "右侧面板" }));
     const panel = screen.getByRole("complementary", { name: "右侧面板" });
-    await user.click(within(panel).getByRole("tab", { name: "分工" }));
+    await user.click(within(panel).getByRole("button", { name: "分工" }));
     expect(within(panel).getByText(/位成员/)).toBeVisible();
 
     await user.click(within(panel).getByTitle("在输入框中提及 开发工程师"));
@@ -2378,10 +2389,11 @@ describe("搜索", () => {
     expect(screen.getByRole("dialog", { name: "上下文" })).toBeInTheDocument();
     await user.keyboard("{Escape}");
 
-    await runCommand(user, "右侧面板");
     expect(screen.getByRole("complementary", { name: "右侧面板" })).toBeInTheDocument();
     await runCommand(user, "右侧面板");
     expect(screen.queryByRole("complementary", { name: "右侧面板" })).not.toBeInTheDocument();
+    await runCommand(user, "右侧面板");
+    expect(screen.getByRole("complementary", { name: "右侧面板" })).toBeInTheDocument();
 
     await runCommand(user, "切换模型");
     expect(await screen.findByRole("dialog", { name: /模型/ })).toBeInTheDocument();
@@ -2397,7 +2409,7 @@ describe("搜索", () => {
 
     await runCommand(user, "终端");
     const panel = screen.getByRole("complementary", { name: "右侧面板" });
-    expect(within(panel).getByRole("tab", { name: "终端", selected: true })).toBeInTheDocument();
+    expect(within(panel).getByText("终端")).toBeInTheDocument();
   });
 
   it("executes 切换 Bot, 新建会话, 打开项目文件夹, 在终端中打开目录 and 在外部编辑器中打开", async () => {
@@ -3540,12 +3552,14 @@ describe("built-in terminal persistence", () => {
     expect(input).toBeDisabled();
 
     const panel = screen.getByRole("complementary", { name: "右侧面板" });
-    await user.click(within(panel).getByRole("tab", { name: "文件" }));
+    await user.click(within(panel).getByRole("button", { name: "切换右侧视图" }));
+    await user.click(screen.getByRole("menuitem", { name: "文件" }));
     screen.queryAllByRole("button", { name: "停止" }).forEach(button => expect(button).not.toBeVisible());
 
     await act(async () => { finish({ stdout: "ok", stderr: "", exitCode: 0, durationMs: 5 }); });
 
-    await user.click(within(panel).getByRole("tab", { name: "终端" }));
+    await user.click(within(panel).getByRole("button", { name: "切换右侧视图" }));
+    await user.click(screen.getByRole("menuitem", { name: "终端" }));
     expect(await screen.findByText("ok")).toBeInTheDocument();
     expect(screen.queryByText("运行中")).toBeNull();
   });
@@ -3605,13 +3619,15 @@ describe("built-in terminal persistence", () => {
       await screen.findByText(/step 1/);
 
       const panel = screen.getByRole("complementary", { name: "右侧面板" });
-      await user.click(within(panel).getByRole("tab", { name: "文件" }));
+      await user.click(within(panel).getByRole("button", { name: "切换右侧视图" }));
+      await user.click(screen.getByRole("menuitem", { name: "文件" }));
       expect(screen.queryByText(/step 1/)).not.toBeVisible();
 
       // Output keeps appending while the terminal tab is hidden, not just while it's visible.
       await act(async () => { emitTauriEvent("terminal_output", { runId, stream: "stdout", chunk: "step 2\n" }); });
 
-      await user.click(within(panel).getByRole("tab", { name: "终端" }));
+      await user.click(within(panel).getByRole("button", { name: "切换右侧视图" }));
+      await user.click(screen.getByRole("menuitem", { name: "终端" }));
       expect(await screen.findByText(/step 1/)).toBeVisible();
       expect(screen.getByText(/step 2/)).toBeVisible();
       expect(screen.getByText("运行中")).toBeVisible();
@@ -3647,7 +3663,8 @@ describe("built-in terminal persistence", () => {
       const runId = invokeMock.mock.calls.find(call => call[0] === "start_workspace_command")?.[1]?.runId as string;
 
       const panel = screen.getByRole("complementary", { name: "右侧面板" });
-      await user.click(within(panel).getByRole("tab", { name: "文件" }));
+      await user.click(within(panel).getByRole("button", { name: "切换右侧视图" }));
+      await user.click(screen.getByRole("menuitem", { name: "文件" }));
 
       const taskInput = screen.getByRole("textbox", { name: "任务输入" });
       taskInput.focus();
@@ -3675,34 +3692,34 @@ describe("built-in terminal persistence", () => {
 
     fireEvent.keyDown(window, { key: "`", ctrlKey: true });
     let panel = screen.getByRole("complementary", { name: "右侧面板" });
-    expect(within(panel).getByRole("tab", { name: "终端" })).toBeInTheDocument();
+    expect(within(panel).getByText("终端")).toBeInTheDocument();
 
-    // A Bot's own main thread has no project/cwd, so it has no terminal tab at all.
+    // A Bot's own main thread has no project/cwd, so it has no terminal section at all.
     await user.click(screen.getByRole("button", { name: "更多会话操作" }));
     const dialog = stubBotPickerDialog();
     await user.click(screen.getByRole("button", { name: /切换 Bot，当前/ }));
     await user.click(within(dialog).getByLabelText("设置 架构规划师"));
     panel = screen.getByRole("complementary", { name: "右侧面板" });
-    expect(within(panel).queryByRole("tab", { name: "终端" })).not.toBeInTheDocument();
+    await user.click(within(panel).getByRole("button", { name: "切换右侧视图" }));
+    expect(screen.queryByRole("menuitem", { name: "终端" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "普通对话" }));
     const sidebar = within(screen.getByRole("complementary", { name: "会话侧栏" }));
     await user.click(sidebar.getByRole("button", { name: "会话" }));
     panel = screen.getByRole("complementary", { name: "右侧面板" });
-    expect(within(panel).getByRole("tab", { name: "终端" })).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "终端" })).toBeInTheDocument();
   });
 
-  it("shows all four panel tabs for a plain project thread", async () => {
+  it("shows overview navigation items for a plain project thread", async () => {
     localStorage.setItem("codebench.workspaceState", JSON.stringify({
       projects: [{ id: "p", name: "项目", path: "/repo", expanded: true, threads: [{ id: "t", title: "会话", age: "刚刚", status: "active" }] }],
       chats: [], activeThreadId: "t"
     }));
-    const user = userEvent.setup();
     render(<App agentClient={createStreamingClient([])} />);
-    await user.click(screen.getByRole("button", { name: "右侧面板" }));
     const panel = screen.getByRole("complementary", { name: "右侧面板" });
-    for (const name of ["变更", "文件", "运行", "终端"]) {
-      expect(within(panel).getByRole("tab", { name })).toBeInTheDocument();
+    expect(panel).toHaveClass("is-popover");
+    for (const name of ["审查", "文件", "终端", "插件", "运行详情"]) {
+      expect(within(panel).getByRole("button", { name })).toBeInTheDocument();
     }
   });
 
@@ -3731,7 +3748,7 @@ describe("built-in terminal persistence", () => {
 
     fireEvent.keyDown(window, { key: "`", ctrlKey: true });
     const panel = screen.getByRole("complementary", { name: "右侧面板" });
-    expect(within(panel).getByRole("tab", { name: "终端", selected: true })).toBeInTheDocument();
+    expect(within(panel).getByText("终端")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "停止" }).length).toBeGreaterThan(0);
 
     await act(async () => { finish({ stdout: "ok", stderr: "", exitCode: 0, durationMs: 5 }); });
@@ -3764,7 +3781,7 @@ describe("built-in terminal persistence", () => {
     expect(screen.queryByLabelText("任务页")).not.toBeInTheDocument();
 
     const panel = screen.getByRole("complementary", { name: "右侧面板" });
-    await user.click(within(panel).getByRole("tab", { name: "终端" }));
+    expect(within(panel).getByText("终端")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "停止" }).length).toBeGreaterThan(0);
 
     await act(async () => { finish({ stdout: "ok", stderr: "", exitCode: 0, durationMs: 5 }); });
@@ -3788,14 +3805,14 @@ it("asks before switching panel tabs away from an unsaved file, and cancelling k
   await user.type(screen.getByRole("textbox", { name: "文件内容" }), "!");
 
   const panel = screen.getByRole("complementary", { name: "右侧面板" });
-  await user.click(within(panel).getByRole("tab", { name: "变更" }));
+  await user.click(within(panel).getByRole("button", { name: /概览/ }));
   expect(confirm).toHaveBeenCalled();
-  expect(within(panel).getByRole("tab", { name: "文件", selected: true })).toBeInTheDocument();
+  expect(within(panel).getByText("文件")).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: "文件内容" })).toHaveValue("A!");
   confirm.mockRestore();
 });
 
-it("reopens the panel on the previously selected tab after a reload", async () => {
+it("reopens the panel on the previously selected view after a reload", async () => {
   localStorage.setItem("codebench.workspaceState", JSON.stringify({
     projects: [{ id: "p", name: "项目", path: "/repo", expanded: true, threads: [{ id: "t", title: "会话", age: "刚刚", status: "active" }] }],
     chats: [], activeThreadId: "t"
@@ -3803,14 +3820,13 @@ it("reopens the panel on the previously selected tab after a reload", async () =
   invokeMock.mockImplementation(async (command: string) => (command === "list_directory" ? [] : null));
   const user = userEvent.setup();
   const { unmount } = render(<App agentClient={createStreamingClient([])} />);
-  await user.click(screen.getByRole("button", { name: "右侧面板" }));
   const panel = screen.getByRole("complementary", { name: "右侧面板" });
-  await user.click(within(panel).getByRole("tab", { name: "文件" }));
+  await user.click(within(panel).getByRole("button", { name: "文件" }));
   unmount();
 
   render(<App agentClient={createStreamingClient([])} />);
   const reopened = screen.getByRole("complementary", { name: "右侧面板" });
-  expect(within(reopened).getByRole("tab", { name: "文件", selected: true })).toBeInTheDocument();
+  expect(within(reopened).getByText("文件")).toBeInTheDocument();
 });
 
 it("keeps mode and thread on cancelled sidebar change, and switches on confirmed change", async () => {
@@ -3870,7 +3886,7 @@ it("opens changes from the header and compresses from the composer ring", async 
   render(<App agentClient={createStreamingClient([{ type:"result", subtype:"success", result:"完成", usage:{changedFiles:[{path:"a.ts",plus:1,minus:0}]} }])} />);
   await user.type(screen.getByLabelText("任务输入"), "修改{Enter}");
   await user.click(await screen.findByRole("button",{name:"变更 1"}));
-  expect(screen.getByRole("tab",{name:/变更/,selected:true})).toBeVisible();
+  expect(within(screen.getByRole("complementary", { name: "右侧面板" })).getByText("审查")).toBeVisible();
   const ring = screen.getByRole("button",{name:/^上下文/});
   expect(ring.closest("form")).toContainElement(screen.getByLabelText("任务输入"));
   await user.click(ring);
@@ -3886,7 +3902,8 @@ it.each([true,false])("restores sidebar preference after a narrow panel closes (
     const {container} = render(<App agentClient={createStreamingClient([])} />);
     const shell = container.querySelector(".codex-window");
     if (hidden) await user.click(screen.getByLabelText("切换侧栏"));
-    await user.click(screen.getByLabelText("右侧面板"));
+    // Overview dropdown floats without collapsing the sidebar; drilling into a docked view collapses it.
+    await user.click(within(screen.getByRole("complementary", { name: "右侧面板" })).getByRole("button", { name: "审查" }));
     expect(shell).toHaveAttribute("data-sidebar-toggled","true");
     await user.click(screen.getByLabelText("关闭右侧面板"));
     expect(shell).toHaveAttribute("data-sidebar-toggled",String(hidden));
@@ -3896,7 +3913,14 @@ it.each([true,false])("restores sidebar preference after a narrow panel closes (
 async function openFilesTab(user: ReturnType<typeof userEvent.setup>) {
   const toggle = screen.getByRole("button", {name:"右侧面板"});
   if (toggle.getAttribute("aria-pressed") !== "true") await user.click(toggle);
-  await user.click(screen.getByRole("tab",{name:"文件"}));
+  const panel = screen.getByRole("complementary", { name: "右侧面板" });
+  const navBtn = within(panel).queryByRole("button", { name: "文件" });
+  if (navBtn) {
+    await user.click(navBtn);
+    return;
+  }
+  await user.click(within(panel).getByRole("button", { name: "切换右侧视图" }));
+  await user.click(screen.getByRole("menuitem", { name: "文件" }));
 }
 
 it("opens a new Bot draft directly from the sidebar", async () => {
@@ -3924,9 +3948,9 @@ it("shows the project branch in the header and MCP activity in the run panel", a
   ])} />);
   expect(screen.getByRole("banner")).toHaveTextContent("仓库feature/test");
   await user.type(screen.getByLabelText("任务输入"), "检查文档{Enter}");
-  await user.click(screen.getByRole("button",{name:"右侧面板"}));
-  await user.click(screen.getByRole("tab",{name:"运行"}));
-  expect(await within(screen.getByLabelText("右侧面板标签").closest("aside")!).findByText("MCP · docs × 1")).toBeVisible();
+  const panel = screen.getByRole("complementary", { name: "右侧面板" });
+  await user.click(within(panel).getByRole("button",{name:/插件/}));
+  expect(await within(panel).findByText("MCP · docs × 1")).toBeVisible();
 });
 
 it("discovers a running project agent and routes a message without split view", async () => {
@@ -3958,4 +3982,79 @@ it("discovers a running project agent and routes a message without split view", 
     expect(prompts[1]).toContain("A1");
     expect(screen.queryByText("开启协作")).toBeNull();
   } finally { release(); }
+});
+
+it.each([false,true])("project handoff respects an existing turn (busy=%s)", async busy => {
+  const proto = HTMLDialogElement.prototype;
+  const original = {showModal: proto.showModal, close: proto.close};
+  proto.showModal = function () { this.open = true; };
+  proto.close = function () { this.open = false; };
+  const user = userEvent.setup();
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const prompts: string[] = [];
+  const client: AgentClient = { async *submit(request) {
+    prompts.push(request.prompt);
+    if (busy && prompts.length === 1) await hold;
+    yield {type:"result",subtype:"success",result:"完成"};
+  }};
+  localStorage.setItem("codebench.workspaceState", JSON.stringify({
+    projects: [{id:"p",name:"项目",path:"/repo",threads:["a","b"].map(id=>({id,title:id,age:"",status:"idle"}))}],
+    activeThreadId:busy?"b":"a",runStateByThread:{},taskRunsById:{}
+  }));
+  render(<App agentClient={client}/>);
+  try {
+    if (busy) {
+      await user.type(screen.getByLabelText("任务输入"),"原任务{Enter}");
+      await waitFor(()=>expect(prompts).toHaveLength(1));
+      await user.click(within(screen.getByLabelText("会话侧栏")).getByText("a"));
+    }
+    await user.click(screen.getByLabelText("项目协作与交接"));
+    if (!busy) await user.click(await screen.findByText(/其他会话（1）/));
+    await user.click(await screen.findByText("交接给此会话"));
+    fireEvent.change(screen.getByLabelText("交接说明"),{target:{value:"检查交接文件"}});
+    await user.click(screen.getByText(busy?"加入队列":"发送并执行"));
+    if (busy) expect(prompts).toHaveLength(1);
+    release();
+    await waitFor(()=>expect(prompts.at(-1)).toContain("检查交接文件"));
+  } finally { release(); Object.assign(proto, original); }
+});
+
+it("routes a composer assignment to the named session without switching the source", async () => {
+  const user = userEvent.setup();
+  const prompts:string[] = [];
+  const client:AgentClient = {async *submit(request) {
+    prompts.push(request.prompt);
+    yield {type:"result",subtype:"success",result:"完成"};
+  }};
+  localStorage.setItem("codebench.workspaceState",JSON.stringify({
+    projects:[{id:"p",name:"项目",path:"/repo",threads:["主窗口","前端开发"].map(id=>({id,title:id,age:"",status:"idle"}))}],
+    activeThreadId:"主窗口",runStateByThread:{},taskRunsById:{}
+  }));
+  render(<App agentClient={client}/>);
+  await user.type(screen.getByLabelText("任务输入"),"把登录页交给前端会话去做{Enter}");
+  await waitFor(()=>expect(prompts).toEqual(["登录页"]));
+  expect(screen.getByLabelText("任务输入")).toHaveValue("");
+  expect(screen.queryByRole("dialog",{name:"项目协作"})).toBeNull();
+  await user.click(within(screen.getByLabelText("会话侧栏")).getByText("前端开发"));
+  await screen.findByText("登录页");
+});
+
+it("delivers the original requirements and assistant findings with a named handoff", async () => {
+  const user = userEvent.setup();
+  const prompts:string[] = [];
+  const client:AgentClient = {async *submit(request) {
+    prompts.push(request.prompt);
+    yield {type:"result",subtype:"success",result:"定位到连接池超时，尚未修复"};
+  }};
+  localStorage.setItem("codebench.workspaceState",JSON.stringify({
+    projects:[{id:"p",name:"项目",path:"/repo",threads:["主窗口","后端开发"].map(id=>({id,title:id,age:"",status:"idle"}))}],
+    activeThreadId:"主窗口",runStateByThread:{},taskRunsById:{}
+  }));
+  render(<App agentClient={client}/>);
+  await user.type(screen.getByLabelText("任务输入"),"排查订单延迟，保留兼容性{Enter}");
+  await screen.findByText("定位到连接池超时，尚未修复");
+  await user.type(screen.getByLabelText("任务输入"),"交给后端会话处理：修复并测试{Enter}");
+  await waitFor(()=>expect(prompts).toHaveLength(2));
+  for(const text of ["修复并测试","交接摘要","保留兼容性","定位到连接池超时"]) expect(prompts[1]).toContain(text);
 });

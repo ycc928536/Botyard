@@ -283,3 +283,19 @@ describe("runTask 的用量统计（经由真实的 claudeTurnTokens 调用路�
     expect(outcome?.tokens).toBe(700);
   });
 });
+
+it.each([true, false])("isolates the research bot with web opt-in %s", async publicWeb => {
+  const botId = "research-web";
+  localStorage.setItem(legacyKey, JSON.stringify([{id:botId,name:"投资研究员",instructions:"研究股票、期货、债券",memory:"",noTools:true,policy:{publicWeb}}]));
+  const { client, calls } = fakeClient(() => [{type:"result",subtype:"success",result:"好"}]);
+  const { run } = harness({id:"research",title:"投资研究员",age:"",status:"active",botId},client,undefined,
+    {taskRunDefaults:{botId}});
+  await run("查询公开公告");
+  const request = calls[0]!.request;
+  expect(request.tools).toEqual([]);
+  expect(request.cwd).toBeUndefined();
+  expect(request.mcpServers).toEqual({});
+  expect(request.publicWebTools).toEqual(publicWeb ? ["WebSearch","WebFetch"] : undefined);
+  expect(request.systemPrompt).toContain(publicWeb ? "公开资料研究模式" : "仅对话模式");
+  expect(request.systemPrompt).toContain("研究股票、期货、债券");
+});

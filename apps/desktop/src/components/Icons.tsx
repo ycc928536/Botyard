@@ -327,3 +327,42 @@ export function InboxIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function TerminalIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <polyline points="7.5 10 10.5 12.5 7.5 15" />
+      <line x1="12.5" y1="15" x2="16.5" y2="15" />
+    </svg>
+  );
+}
+
+export function CircleCheckIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <circle cx="12" cy="12" r="9" />
+      <polyline points="8.5 12.5 11 15 16 9.5" />
+    </svg>
+  );
+}
+
+export function CircleXIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <circle cx="12" cy="12" r="9" />
+      <line x1="9.5" y1="9.5" x2="14.5" y2="14.5" />
+      <line x1="14.5" y1="9.5" x2="9.5" y2="14.5" />
+    </svg>
+  );
+}
+
+export function MoreVerticalIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <circle cx="12" cy="5.5" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="18.5" r="1.2" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}

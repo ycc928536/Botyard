@@ -162,10 +162,11 @@ export class RunManager {
     const input = createAsyncInput<SDKUserMessage>();
     const approvals = createApprovalBuffer();
     const requestedApprovals = new Set<string>();
-    input.push(userMessage(request.prompt, userMessageId, await loadChatImages(request.images ?? [], this.attachmentsRoot)));
-    const queryFunction = this.query ?? await importSdkQuery();
     const scope = queryScope(request);
+    let createdQuery: ClaudeQuery | undefined;
     try {
+      input.push(userMessage(request.prompt, userMessageId, await loadChatImages(request.images ?? [], this.attachmentsRoot)));
+      const queryFunction = this.query ?? await importSdkQuery();
       let activeRun: ActiveRun | undefined;
       let skillsWarning: string | undefined;
       const queryArgs = createSdkQueryArgs(
@@ -211,7 +212,7 @@ export class RunManager {
         }
         skillsWarning = (await applySkillPacks(queryArgs.options, request)).warning;
       }
-      const query = queryFunction(queryArgs);
+      const query = createdQuery = queryFunction(queryArgs);
       const run: ActiveRun = {
         scope,
         id: runId,
@@ -233,6 +234,13 @@ export class RunManager {
       }
       void this.drain(run).catch(() => undefined);
     } catch (error) {
+      if (this.runs.get(runId)?.query === createdQuery) {
+        this.runs.delete(runId);
+      }
+      approvals.close();
+      requestedApprovals.clear();
+      input.close();
+      createdQuery?.close?.();
       scope.dispose();
       throw error;
     }
@@ -363,6 +371,7 @@ export class RunManager {
           throw cleanupError;
         }
       } finally {
+        query?.close?.();
         scope.dispose();
       }
     }
@@ -430,18 +439,23 @@ export class RunManager {
             // message shortly after `result`. Drain briefly without blocking the UI turn.
             const deadline = Date.now() + 6_000;
             const iter = run.query[Symbol.asyncIterator]();
+            let streamEnded = false;
             while (Date.now() < deadline) {
               const remaining = Math.max(1, deadline - Date.now());
               let timer: ReturnType<typeof setTimeout> | undefined;
+              let timedOut = false;
               const next = await Promise.race([
                 iter.next().catch(() => ({ done: true as const, value: undefined })),
                 new Promise<{ done: true; value: undefined }>(resolve => {
-                  timer = setTimeout(() => resolve({ done: true, value: undefined }), remaining);
+                  timer = setTimeout(() => { timedOut = true; resolve({ done: true, value: undefined }); }, remaining);
                   (timer as { unref?: () => void }).unref?.();
                 }),
               ]);
               if (timer) clearTimeout(timer);
-              if (next.done) break;
+              if (next.done) {
+                streamEnded = !timedOut;
+                break;
+              }
               const extra = mapSdkMessage(next.value, undefined, run.sessionId, {
                 emittedToolUseIds: run.emittedToolUseIds,
                 pendingToolInputs: run.pendingToolInputs,
@@ -451,10 +465,12 @@ export class RunManager {
               for (const ev of extra) {
                 if (ev.type === "sdk_message" && ev.messageType === "prompt_suggestion") {
                   await this.emitEvent(run.id, ev);
+                  run.query.close?.();
                   return;
                 }
               }
             }
+            if (!streamEnded) run.query.close?.();
             return;
           }
         }

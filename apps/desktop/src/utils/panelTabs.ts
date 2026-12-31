@@ -1,8 +1,26 @@
-export type PanelTab = "todo" | "memory" | "botSettings" | "team" | "changes" | "files" | "run" | "terminal";
+export type PanelTab =
+  | "overview"
+  | "todo"
+  | "memory"
+  | "botSettings"
+  | "team"
+  | "changes"
+  | "files"
+  | "terminal"
+  | "plugins"
+  | "run";
 
 export const PANEL_LABELS: Record<PanelTab, string> = {
-  todo: "待办", memory: "记忆", botSettings: "设置", team: "分工",
-  changes: "变更", files: "文件", run: "运行", terminal: "终端",
+  overview: "概览",
+  todo: "待办",
+  memory: "记忆",
+  botSettings: "Bot 设置",
+  team: "分工",
+  changes: "审查",
+  files: "文件",
+  terminal: "终端",
+  plugins: "插件",
+  run: "运行详情",
 };
 
 export function panelTabs(input: {
@@ -10,7 +28,7 @@ export function panelTabs(input: {
   hasItems?: boolean; hasMemory?: boolean;
 }): PanelTab[] {
   const { kind, hasProject, changedFiles, hasItems, hasMemory } = input;
-  const tabs: PanelTab[] = [];
+  const tabs: PanelTab[] = ["overview"];
   if (kind === "bot") {
     if (hasItems) tabs.push("todo");
     if (hasMemory) tabs.push("memory");
@@ -20,18 +38,19 @@ export function panelTabs(input: {
   if (hasProject) {
     if (kind !== "bot" || changedFiles > 0) tabs.push("changes");
     tabs.push("files");
+    tabs.push("terminal");
   }
+  tabs.push("plugins");
   tabs.push("run");
-  if (hasProject) tabs.push("terminal");
   return tabs;
 }
 
 export type PanelState = { open: boolean; tab: PanelTab };
 
-const STORAGE_KEY = "botyard.panel.v1";
+const STORAGE_KEY = "botyard.panel.v2";
 const LEGACY_KEY = "am.sidePanel";
 const LEGACY_TABS: Record<string, PanelTab> = { items: "todo", activity: "run", settings: "botSettings", memory: "memory" };
-const DEFAULT_STATE: PanelState = { open: false, tab: "changes" };
+const DEFAULT_STATE: PanelState = { open: true, tab: "overview" };
 
 function isPanelTab(value: unknown): value is PanelTab {
   return typeof value === "string" && value in PANEL_LABELS;

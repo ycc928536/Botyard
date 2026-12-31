@@ -33,6 +33,9 @@ export type TaskRun = {
 export type ThreadStatus = "active" | "idle" | "done";
 
 export type ThreadItem = {
+  pinned?: boolean;
+  favorite?: boolean;
+  tags?: string[];
   summary?: string;
   /** Older turns of a chat-only conversation, compressed; `until` is the last message it covers. */
   chatSummary?: { text: string; until: string };
@@ -112,6 +115,7 @@ export type PendingApproval = {
 } & PendingApprovalDetails;
 
 export type TranscriptItem = {
+  timestamp?: number;
   author?: string;
   /** Bot that produced this message; resolves its emoji avatar. Absent on older messages. */
   botId?: string;
@@ -167,6 +171,8 @@ export type AppearanceSettings = {
   theme: AppearanceTheme;
   colorMode: AppearanceColorMode;
   accentColor: string;
+  glass?: number;
+  cornerRadius?: number;
   fontFamily: AppearanceFontFamily;
   fontSize: "xsmall" | "small" | "normal" | "large";
   compactMode: boolean;
@@ -244,6 +250,7 @@ export type LiveEventSummary = {
 export const liveSummary = Symbol("liveSummary");
 
 export type RunState = {
+  retryAt?: number;
   activity?: import("../utils/activity").Activity[];
   contextUsage?: import("@app/protocol").ContextUsage;
   [liveSummary]?: LiveEventSummary;
@@ -276,6 +283,7 @@ export type RunState = {
   runStartedAt?: number;
   /** Totals of the last finished run, shown as its closing summary. */
   lastRun?: {
+    costUsd?: number;
     durationMs: number;
     tools: number;
     files: number;
@@ -291,7 +299,7 @@ export type RunState = {
 export type WorkspaceState = {
   drafts?: Record<string,string>;
   attachments?: Record<string,string[]>;
-  outbox?: Record<string,{prompt:string; cwd?:string}[]>;
+  outbox?: Record<string,{prompt:string; dueAt?:number; cwd?:string}[]>;
   codexModel?: string;
   codexEffort?: string;
   agyModel?: string;

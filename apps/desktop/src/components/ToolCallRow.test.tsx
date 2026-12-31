@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { ToolCallRow, summarizeToolCalls } from "./ToolCallRow";
 import type { ToolCall } from "../types/app";
 
@@ -34,4 +34,36 @@ it("names the skill being used, in the row and in the collapsed summary", () => 
   rerender(<ToolCallRow call={skill("personal:my-notes")} active />);
   expect(container).toHaveTextContent("使用 Skill：personal:my-notes");
   expect(summarizeToolCalls([skill("botyard:debugging"), skill("botyard:frontend-design"), call({})])).toBe("使用 Skill：系统化排错、前端界面设计 · 运行 1 条命令");
+});
+
+it("shows legacy web addresses even when a fetch failed", () => {
+  const url = "https://example.org/reports/q1?year=2026";
+  render(<ToolCallRow active={false} call={call({name:"WebFetch",target:JSON.stringify({url,prompt:"internal"}),status:"error",output:"certificate mismatch"})}/>);
+  expect(screen.getByText("example.org")).toBeVisible();
+  fireEvent.click(screen.getByText("/reports/q1?year=2026"));
+  expect(screen.getByRole("link")).toHaveAttribute("href",url);
+  expect(screen.getByText("certificate mismatch")).toBeVisible();
+  expect(screen.queryByText(/internal/)).toBeNull();
+});
+
+it("distinguishes searches from visits and hides URL credentials", () => {
+  const search = call({name:"WebSearch",target:'{"query":"国债收益率"}'});
+  const fetch = call({name:"WebFetch",target:"https://user:private@example.org/path?token=private"});
+  expect(summarizeToolCalls([search,fetch])).toBe("搜索网页 1 次 · 访问 1 个网页");
+  const {rerender,container} = render(<ToolCallRow active call={search}/>);
+  expect(screen.getByText("国债收益率")).toBeVisible();
+  rerender(<ToolCallRow active call={fetch}/>);
+  fireEvent.click(screen.getByText("example.org"));
+  expect(container.innerHTML).not.toContain("private");
+  expect(screen.queryByRole("link")).toBeNull();
+});
+
+it("keeps a newly recorded URL expandable before a result arrives", async () => {
+  const {toolInputLabel} = await import("../utils/transcript");
+  const url = "https://example.org/quote?id=100";
+  const target = toolInputLabel("WebFetch", {url, prompt:"hidden"});
+  expect(target).toBe(url);
+  render(<ToolCallRow active call={call({name:"WebFetch",target,status:"running"})}/>);
+  fireEvent.click(screen.getByText("example.org"));
+  expect(screen.getByRole("link")).toHaveAttribute("href",url);
 });

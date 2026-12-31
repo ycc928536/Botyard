@@ -6,6 +6,7 @@ import { formatElapsed } from "../utils/misc";
 export const QUIET_AFTER_MS = 2 * 60_000;
 
 type RunProgressProps = {
+  retryAt?: number;
   thinking: boolean;
   /** Shown instead of "thinking" until the engine has opened its session. */
   startingLabel?: string;
@@ -19,7 +20,7 @@ type RunProgressProps = {
 };
 
 /** Shown under the conversation while a turn is going. */
-export function RunProgress({ thinking, startingLabel, since, lastEventAt, toolRunning, onStop, onShowDetails }: RunProgressProps) {
+export function RunProgress({ retryAt, thinking, startingLabel, since, lastEventAt, toolRunning, onStop, onShowDetails }: RunProgressProps) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -30,7 +31,7 @@ export function RunProgress({ thinking, startingLabel, since, lastEventAt, toolR
     <>
       <div className="thinking-indicator">
         <span className="thinking-dots"><span /><span /><span /></span>
-        <span className="thinking-label">{toolRunning ? "工具运行中…" : startingLabel ?? (thinking ? "思考中…" : "生成中…")}</span>
+        <span className="thinking-label">{retryAt ? "网络连接失败，" + Math.max(0, Math.ceil((retryAt-now)/1000)) + " 秒后重试" : toolRunning ? "工具运行中…" : startingLabel ?? (thinking ? "思考中…" : "生成中…")}</span>
         {since ? <span className="run-elapsed">{formatElapsed(Math.max(0, now - since))}</span> : null}
       </div>
       {!toolRunning && quietFor >= QUIET_AFTER_MS && (
@@ -60,6 +61,7 @@ function formatClockTime(timestamp: number): string {
 /** One closing line for a finished run: time, tool calls, changed files, context % and tokens. A failure has its own card. */
 export function RunSummary({ run, filesListed }: { run: NonNullable<RunState["lastRun"]>; filesListed?: boolean }) {
   const parts = [
+    run.costUsd !== undefined ? "模型报告 $" + run.costUsd.toFixed(4) : undefined,
     run.durationMs > 0 ? `用时 ${formatElapsed(run.durationMs)}` : undefined,
     run.tools > 0 ? `${run.tools} 次工具调用` : undefined,
     !filesListed && run.files > 0 ? `改动 ${run.files} 个文件` : undefined,

@@ -45,6 +45,8 @@ export function BotPolicyFields({bot,settings,update}: {bot:Bot;settings:RunSett
     <small>统计应用发送的提示词与历史，超限停止。工具输出和模型内部上下文不计入。</small>
     <label className="bot-check"><input type="checkbox" checked={!!p.learn} onChange={e=>patch({learn:e.target.checked})}/>自动记录偏好、项目约定及排错经验</label>
     {p.learn && <small>每轮最多三条。偏好跨项目复用，自动提取的项目经验仅在同路径下加入提示。可在长期记忆中删除或撤销。</small>}
-    <label className="bot-check"><input type="checkbox" checked={!!bot.noTools} onChange={e=>update({...bot,noTools:e.target.checked,policy:{...p,runtime:"sdk",effort:undefined}})}/>仅对话（Claude SDK，禁用项目工具和 MCP）</label>
+    <label className="bot-check"><input type="checkbox" checked={!!bot.noTools} onChange={e=>update({...bot,noTools:e.target.checked,policy:{...p,runtime:"sdk",effort:undefined,publicWeb:undefined}})}/>{p.publicWeb ? "隔离对话" : "仅对话"}（Claude SDK，禁用项目工具和 MCP）</label>
+    {bot.noTools && <label className="bot-check"><input type="checkbox" checked={!!p.publicWeb}
+      onChange={e => patch({publicWeb: e.target.checked})}/>允许搜索和读取公开网页（查询词会发送至外部服务）</label>}
   </div>;
 }

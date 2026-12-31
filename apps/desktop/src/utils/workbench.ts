@@ -21,6 +21,7 @@ export function advance(state: WorkspaceState, waiting: Set<string>, resume?: st
       const queue = state.outbox?.[id];
       const run = state.runStateByThread[id];
       if (!queue?.length || !run || active.has(id) || waiting.has(id) || run.pendingApprovalId) continue;
+      if(queue[0].dueAt && queue[0].dueAt>Date.now())continue;
       if (resume ? id !== resume || ["queued","running"].includes(run.status) : run.status !== "complete") continue;
       const cwd = thread.cwd ?? project.path ?? state.projects.find(p => !p.archived && p.id === thread.projectId)?.path;
       if (queue[0].cwd !== cwd) continue;

@@ -104,3 +104,7 @@ export function codexTurnTokens(threadId: string, usage: unknown, freshSession: 
   if (cumulative === undefined) return undefined;
   return diffAgainstSnapshot(`codex:${threadId}`, cumulative, freshSession);
 }
+
+export function turnCostUsd(key: string, cumulative: number, fresh: boolean) {
+  return diffAgainstSnapshot("cost:" + key, cumulative, fresh);
+}

@@ -8,7 +8,7 @@ import { joinRoom, projectScope, type PeerChannel, type Room } from "./peerChann
 export function usePeerChannel(state: WorkspaceState, update: Dispatch<SetStateAction<WorkspaceState>>,
   waiting: Set<string>, client: AgentClient) {
   const rooms = useRef(new Map<string, Room>());
-  const [, refresh] = useState(0);
+  const [tick, refresh] = useState(0);
   const redraw = () => refresh(n => n + 1);
   const ref = useRef<PeerChannel>({
     join(snapshot, id, cwd) {
@@ -72,7 +72,8 @@ export function usePeerChannel(state: WorkspaceState, update: Dispatch<SetStateA
         redraw();
       }
     }
-  });
-  const room = [...rooms.current.values()].find(r => r.members.has(state.activeThreadId));
+  }, [state, update, waiting, client, tick]);
+  const room = [...rooms.current.entries()].find(([key,r]) =>
+    projectScope(state,state.activeThreadId,r.cwd)?.key === key)?.[1];
   return { ref, room };
 }

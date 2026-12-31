@@ -64,3 +64,18 @@ it("resumes only the latest matching turn, without duplicating its prompt, consu
   latest.status=resumed.runStateByThread.a.status="error";
   expect(resumeTurn(resumed,thread,task.id,"/p")).toBe(resumed);
 });
+
+it("never sends a scheduled message early or across an approval boundary",()=>{
+  const state=enqueueTurn(base,thread,"first","/p");
+  state.runStateByThread.a.status="complete";
+  Object.values(state.taskRunsById)[0].status="complete";
+  state.outbox={a:[{prompt:"later",cwd:"/p",dueAt:Date.now()+60000}]};
+  expect(advance(state,new Set(),"a")).toBe(state);
+  expect(advance(state,new Set())).toBe(state);
+  state.outbox.a[0].dueAt=Date.now()-1;
+  expect(advance(state,new Set(["a"]))).toBe(state);
+  const sent=advance(state,new Set(),"a");
+  expect(sent.outbox?.a).toEqual([]);
+  expect(sent.runStateByThread.a.transcript.at(-1)?.text).toBe("later");
+  expect(advance(sent,new Set(),"a")).toBe(sent);
+});

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { createUserMessage, displayTextFromPrompt, promptWithContext } from "../utils/transcript";
 import { ArrowUpIcon, XIcon } from "./Icons";
 
-export type QueuedPrompt = { prompt: string; cwd?: string };
+export type QueuedPrompt = { prompt: string; dueAt?:number; cwd?: string };
 
 type QueuePanelProps = {
   items: QueuedPrompt[];
@@ -19,6 +19,7 @@ type QueuePanelProps = {
 /** Messages waiting for the current turn to finish. */
 export function QueuePanel({ items, onChange, onSendNow, canSendNow, onResume, blocked }: QueuePanelProps) {
   // Tracks the message itself: the queue can advance while it is being edited.
+  const [drag,setDrag]=useState<QueuedPrompt>();
   const [editing, setEditing] = useState<{ item: QueuedPrompt; text: string; refs: string[] }>();
 
   function save() {
@@ -57,8 +58,16 @@ export function QueuePanel({ items, onChange, onSendNow, canSendNow, onResume, b
           <button type="button" onClick={() => setEditing(undefined)}>取消</button>
         </div>
       ) : (
-        <div className="wb-queue" key={index}>
-          <span title={item.prompt}>待发送 {index + 1} · {displayTextFromPrompt(item.prompt)}</span>
+        <div className="wb-queue" key={index} draggable onDragStart={()=>setDrag(item)} onDragEnd={()=>setDrag(undefined)}
+          onDragOver={e=>{if(drag)e.preventDefault()}} onDrop={e=>{
+            if(!drag)return;e.preventDefault();e.stopPropagation();
+            onChange(old=>{
+              const a=old.indexOf(drag),b=old.indexOf(item);
+              if(a<0||b<0)return old;
+              const next=[...old];next.splice(a,1);next.splice(b,0,drag);return next;
+            });setDrag(undefined)
+          }}>
+          <span title={item.prompt}>{item.dueAt?new Date(item.dueAt).toLocaleString():"待发送 "+(index+1)} · {displayTextFromPrompt(item.prompt)}</span>
           {onSendNow && (canSendNow?.(item) ?? true) && <button type="button" onClick={() => onSendNow(item)}>立即发送</button>}
           {index > 0 && (
             <button type="button" className="wb-queue-icon" aria-label="上移" title="上移" onClick={() => moveUp(item)}><ArrowUpIcon size={14} /></button>

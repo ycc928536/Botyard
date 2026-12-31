@@ -325,6 +325,7 @@ export function TasksPage({
               </button>
             </div>
 
+            {usage.reportedUsd !== undefined && <p>模型报告费用合计 ${usage.reportedUsd.toFixed(4)} USD（仅含已上报记录，以服务商账单为准）</p>}
             <div className="tp-kpi-grid">
               <div className="tp-kpi-card">
                 <span>总运行次数</span>

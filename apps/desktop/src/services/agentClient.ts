@@ -21,6 +21,7 @@ export type AgentEvent = ClaudeAgentEvent & {
   worker?: string;
   /** This turn's actual token consumption, computed from the engine's raw usage; set just before the event reaches the transcript reducer. Absent/undefined means unknown, never a stand-in for 0. */
   turnTokens?: number;
+  turnCostUsd?: number;
   /** A synthetic "result" carrying only turnTokens (e.g. a group run's aggregated usage) through the normal lastRun pipeline; must never add a transcript message of its own. */
   silent?: boolean;
 };
@@ -51,6 +52,7 @@ const SIDECAR_START_TIMEOUT_MS = 20_000;
 const SIDECAR_IDLE_MS = 5 * 60_000;
 const SIDECAR_SHUTDOWN_GRACE_MS = 5_000;
 const SIDECAR_INTERRUPT_TIMEOUT_MS = 2_000;
+const SIDECAR_CONTROL_TIMEOUT_MS = 10 * 60_000;
 const SIDECAR_PROGRAM = "bin/agent-sidecar";
 
 type QueueItem<T> =
@@ -107,6 +109,7 @@ type PendingControl = {
   runId: string;
   action: RunControlAction;
   deferred: Deferred<JsonValue | undefined>;
+  timeoutId?: ReturnType<typeof setTimeout>;
 };
 
 /** Enough of stderr to explain a crash, without flooding the conversation. */
@@ -137,9 +140,22 @@ export function createTauriSidecarClient(
   let activeRunId: string | undefined;
   const streams = new Map<string, RunStream>();
   const recentRunThreads = new Map<string, string>();
+  const recentRunThreadTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const promptSuggestionListeners = new Set<(threadId: string, suggestion: string) => void>();
   const pendingControls = new Map<string, PendingControl>();
   const approvalRuns = new Map<string, string>();
+
+  const sendBestEffortInterrupt = (runId: string) => {
+    const currentConnection = connection;
+    if (!currentConnection?.child || currentConnection.closed) return;
+    const payload = JSON.stringify({
+      type: "control",
+      runId,
+      requestId: `interrupt-${runId}`,
+      action: "interrupt"
+    });
+    void currentConnection.child.write(`${payload}\n`).catch(() => undefined);
+  };
 
   function scheduleIdleShutdown(current = connection) {
     if (!current || current !== connection || current.closed || current.writes || streams.size || pendingControls.size) return;
@@ -176,8 +192,14 @@ export function createTauriSidecarClient(
     const stream = streams.get(runId);
     if (!stream) return;
     recentRunThreads.set(runId, stream.threadId);
-    const cleanupTimer = setTimeout(() => recentRunThreads.delete(runId), 30_000);
+    const existingTimer = recentRunThreadTimers.get(runId);
+    if (existingTimer) clearTimeout(existingTimer);
+    const cleanupTimer = setTimeout(() => {
+      recentRunThreads.delete(runId);
+      recentRunThreadTimers.delete(runId);
+    }, 30_000);
     (cleanupTimer as { unref?: () => void }).unref?.();
+    recentRunThreadTimers.set(runId, cleanupTimer);
     streams.delete(runId);
     scheduleIdleShutdown();
     clearTimeout(stream.timeoutId);
@@ -199,7 +221,11 @@ export function createTauriSidecarClient(
     currentConnection.parser.flush();
     if (connection === currentConnection) connection = undefined;
     for (const runId of [...streams.keys()]) completeRun(runId, error);
+    for (const timer of recentRunThreadTimers.values()) clearTimeout(timer);
+    recentRunThreadTimers.clear();
+    recentRunThreads.clear();
     for (const [requestId, pending] of pendingControls) {
+      if (pending.timeoutId) clearTimeout(pending.timeoutId);
       pendingControls.delete(requestId);
       pending.deferred.reject(error);
     }
@@ -234,6 +260,7 @@ export function createTauriSidecarClient(
 
     const pending = pendingControls.get(envelope.requestId);
     if (!pending || pending.runId !== envelope.runId || pending.action !== envelope.action) return;
+    if (pending.timeoutId) clearTimeout(pending.timeoutId);
     pendingControls.delete(envelope.requestId);
     scheduleIdleShutdown();
     if (envelope.type === "control_result") {
@@ -309,13 +336,22 @@ export function createTauriSidecarClient(
     if (!currentConnection.child || currentConnection.closed) throw new Error("Sidecar connection is not available");
     const requestId = crypto.randomUUID();
     const deferred = createDeferred<JsonValue | undefined>();
-    pendingControls.set(requestId, { runId, action, deferred });
+    const timeoutId = setTimeout(() => {
+      const stale = pendingControls.get(requestId);
+      if (!stale) return;
+      pendingControls.delete(requestId);
+      scheduleIdleShutdown();
+      stale.deferred.reject(new Error(`Sidecar control request timed out: ${action}`));
+    }, SIDECAR_CONTROL_TIMEOUT_MS);
+    (timeoutId as { unref?: () => void }).unref?.();
+    pendingControls.set(requestId, { runId, action, deferred, timeoutId });
     // A close or error can arrive before the write promise resolves.
     void deferred.promise.catch(() => undefined);
     currentConnection.writes++;
     try {
       await currentConnection.child.write(`${JSON.stringify({ type: "control", runId, requestId, action, ...(payload === undefined ? {} : { payload }) })}\n`);
     } catch (error) {
+      clearTimeout(timeoutId);
       pendingControls.delete(requestId);
       throw error;
     } finally {
@@ -339,6 +375,7 @@ export function createTauriSidecarClient(
 
       const pending = pendingControls.get(control.requestId);
       if (pending) {
+        if (pending.timeoutId) clearTimeout(pending.timeoutId);
         pendingControls.delete(control.requestId);
         pending.deferred.reject(new Error("Sidecar interrupt timed out"));
       }
@@ -418,6 +455,7 @@ export function createTauriSidecarClient(
       const stream = createAsyncQueue<AgentEvent>();
       const timeoutId = setTimeout(() => {
         if (!streams.has(runId)) return;
+        sendBestEffortInterrupt(runId);
         stream.push({ type: "error", message: SIDECAR_START_TIMEOUT_MESSAGE });
         completeRun(runId);
       }, SIDECAR_START_TIMEOUT_MS);
@@ -430,6 +468,7 @@ export function createTauriSidecarClient(
         completeRun(runId);
         throw error;
       } finally {
+        if (streams.has(runId)) sendBestEffortInterrupt(runId);
         completeRun(runId);
       }
     }

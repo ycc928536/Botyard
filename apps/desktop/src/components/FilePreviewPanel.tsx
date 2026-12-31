@@ -95,7 +95,7 @@ export function FilePreviewPanel({ cwd, fileRef, onClose, onOpenFile, onQuoteFil
     <aside className="file-preview-panel" aria-label="文件预览">
       <header className="file-preview-header">
         <FileTypeIcon path={file?.path ?? fileRef.path} />
-        <div className="file-preview-crumbs" title={file?.path ?? fileRef.path}>
+        <div className="file-preview-crumbs" data-reveal-file={file?.path ?? fileRef.path} title={file?.path ?? fileRef.path}>
           <span className="file-preview-dirs">{parts.slice(0, -1).join("/")}{parts.length > 1 ? "/" : ""}</span>
           <span className="file-preview-name">{fileName}</span>
         </div>

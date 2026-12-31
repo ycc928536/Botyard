@@ -1,8 +1,10 @@
+import {CodeReader,DataGrid} from "./ReadingTools";
+import { saveSnippet } from "../utils/chatExport";
 import { avatarGlyph, avatarStyle } from "../utils/botAvatar";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { SparkleIcon } from "./Icons";
 import "./transcript.css";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { ApprovalDecision, ApprovalRecord, TranscriptItem } from "../types/app";
 import type { FileReference } from "../utils/openEditor";
@@ -33,6 +35,8 @@ type TranscriptMessageProps = {
   /** Emoji avatar of the authoring bot, when it has one. */
   emoji?: string;
   onEdit?: (message: TranscriptItem) => void;
+  onCompare?:(index:number)=>void;
+  onQuote?: (text: string) => void;
   onRetry?: () => void;
   onFork?: (index: number) => void;
   /** Shown on the latest failed turn to switch to a backup/other model and retry. */
@@ -127,21 +131,48 @@ function ErrorDetails({
   );
 }
 
-export const TranscriptMessage = memo(function TranscriptMessage({ index, message, collapsible, latest, continuation, stepLabel, emoji, onEdit, onRetry, onFork, onSwitchModelRetry, switchModelLabel, onShowDetails, onOpenFile }: TranscriptMessageProps) {
+function safeStorageGet(key: string): string | null {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function safeStorageSet(key: string, value: string): void {
+  try { localStorage.setItem(key, value); } catch { /* ignore quota/storage errors */ }
+}
+
+export const TranscriptMessage = memo(function TranscriptMessage({ index, message, collapsible, latest, continuation, stepLabel, emoji, onEdit, onCompare, onQuote, onRetry, onFork, onSwitchModelRetry, switchModelLabel, onShowDetails, onOpenFile }: TranscriptMessageProps) {
+  const noteKey="botyard.note."+message.id;
+  const [marked,mark]=useState(()=>safeStorageGet(noteKey+".marked")==="1");
+  const [note,annotate]=useState(()=>safeStorageGet(noteKey)||"");
+  const [editingNote,editNote]=useState(false);
+  const noteSaveTimer=useRef<number | undefined>(undefined);
+  const [brief,summarize]=useState(false);
+  const [folded,fold]=useState(false);
+  useEffect(() => () => { if (noteSaveTimer.current !== undefined) window.clearTimeout(noteSaveTimer.current); }, []);
   const className = getMessageClass(message, index);
+  const needsMarkdown = message.tone !== "user" && message.tone !== "tool" && message.tone !== "error" && !message.approval && !isApprovalMessage(message.text);
+  const parsedBlocks = useMemo(
+    () => needsMarkdown ? parseMarkdownBlocks(message.text) : undefined,
+    [needsMarkdown, message.text]
+  );
   // Wide content (code, tables) breaks the bubble layout, so those messages stay full width.
   const wide = useMemo(
-    () => collapsible && className === "agent-line"
-      ? parseMarkdownBlocks(message.text).some(block => block.type === "code" || block.type === "table")
+    () => collapsible && className === "agent-line" && !!parsedBlocks
+      ? parsedBlocks.some(block => block.type === "code" || block.type === "table")
       : false,
-    [collapsible, className, message.text]);
+    [collapsible, className, parsedBlocks]);
 
+  const sent = message.timestamp ?? Number(/^message-(\d{13})-/.exec(message.id)?.[1]);
+  const extra = <>
+    {Number.isFinite(sent) && sent > 0 && <time className="message-clock" title={new Date(sent).toLocaleString()}>{new Date(sent).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</time>}
+    {onQuote && <button type="button" title="引用消息" aria-label="引用消息" onClick={() => onQuote(message.text.split("\n").map(line => "> " + line).join("\n") + "\n\n")}>❞</button>}
+  </>;
   if (message.tone === "user") {
     return (
       <div data-message-index={index} className={className}>
         <ContextReferences references={message.contextReferences} />
         {message.text}
         <div className="reply-actions">
+          {extra}
           <CopyButton text={message.text} message="复制消息" />
           {onEdit && (
             <button type="button" data-feedback="false" aria-label="编辑消息" title="在输入框中编辑消息" onClick={() => onEdit(message)}>
@@ -198,7 +229,7 @@ export const TranscriptMessage = memo(function TranscriptMessage({ index, messag
     <div data-message-index={index} className={className} data-continuation={continuation || undefined}
       data-member={collapsible && message.author && className === "agent-line" ? true : undefined}
       data-summary={stepLabel === "协调总结" || undefined}
-      data-wide={wide || stepLabel === "协调总结" || undefined}
+      data-marked={marked} data-wide={wide || stepLabel === "协调总结" || undefined}
       aria-label={continuation ? message.author : undefined}>
       {!continuation && assistant && <AssistantHeading author={message.author} meta={message.meta} />}
       {!continuation && !assistant && message.author && message.tone !== "subtle" && (
@@ -208,11 +239,31 @@ export const TranscriptMessage = memo(function TranscriptMessage({ index, messag
           {stepLabel && <small>{stepLabel}</small>}
         </div>
       )}
-      {collapsible && message.author && className === "agent-line" && message.text.length > COLLAPSE_THRESHOLD
-        ? <FoldableBody text={message.text} open={!!latest}><MarkdownContent text={message.text} onOpenFile={onOpenFile} /></FoldableBody>
-        : <MarkdownContent text={message.text} onOpenFile={onOpenFile} />}
+      {editingNote?<textarea aria-label="消息批注" maxLength={2000} value={note} onChange={e=>{
+        const next=e.target.value;
+        annotate(next);
+        if (noteSaveTimer.current !== undefined) window.clearTimeout(noteSaveTimer.current);
+        noteSaveTimer.current = window.setTimeout(() => { safeStorageSet(noteKey, next); noteSaveTimer.current = undefined; }, 250);
+      }} onBlur={()=>{
+        if (noteSaveTimer.current !== undefined) { window.clearTimeout(noteSaveTimer.current); noteSaveTimer.current = undefined; }
+        safeStorageSet(noteKey, note);
+        editNote(false);
+      }} autoFocus/>:note&&<aside className="reply-note">{note}</aside>}
+      {brief&&<aside className="reply-note">本地摘录 · {message.text.split(/\n|。/).map(v=>v.trim()).filter(v=>v.length>9&&!v.startsWith("```")).slice(0,4).map(v=>v.slice(0,90)).join("。")}</aside>}
+      {folded ? <button type="button" className="folded-text" onClick={()=>fold(false)}>{message.text.slice(0,55)}… 展开</button> : collapsible && message.author && className === "agent-line" && message.text.length > COLLAPSE_THRESHOLD
+        ? <FoldableBody text={message.text} open={!!latest}><MarkdownContent text={message.text} blocks={parsedBlocks} onOpenFile={onOpenFile} /></FoldableBody>
+        : <MarkdownContent text={message.text} blocks={parsedBlocks} onOpenFile={onOpenFile} />}
       {className === "agent-line" && message.text.trim() && (
         <div className="reply-actions">
+          {extra}
+          <button className="reply-word" type="button" aria-expanded={!folded} onClick={e=>{
+            const row=e.currentTarget.closest("[data-message-index]");
+            fold(!folded);requestAnimationFrame(()=>row?.scrollIntoView?.({block:"nearest"}));
+          }}>{folded?"展开":"折叠"}</button>
+          <button className="reply-word" type="button" onClick={()=>editNote(true)}>批注</button>
+          <button className="reply-word" type="button" aria-pressed={marked} onClick={()=>{mark(!marked);safeStorageSet(noteKey+".marked",marked?"0":"1")}}>高亮</button>
+          {message.text.length>500&&<button className="reply-word" type="button" onClick={()=>summarize(!brief)}>摘要</button>}
+          {onCompare&&<button className="reply-word" type="button" onClick={()=>onCompare(index)}>对比</button>}
           <CopyButton text={message.text} message="复制回复" />
           {onRetry && <RetryButton retry={onRetry} />}
           {onFork && (
@@ -306,12 +357,26 @@ function ContextReferenceChip({ path }: { path: string }) {
   );
 }
 
-export function MarkdownContent({ text, onOpenFile }: { text: string; onOpenFile?: (ref: FileReference) => void }) {
-  const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
+export function MarkdownContent({ text, blocks: preParsed, onOpenFile }: { text: string; blocks?: MarkdownBlock[]; onOpenFile?: (ref: FileReference) => void }) {
+  const blocks = useMemo(() => preParsed ?? parseMarkdownBlocks(text), [preParsed, text]);
 
+  const [limit,increase]=useState(150);
+  useEffect(()=>{
+    if(blocks.length<=limit)return;
+    const timer=window.setTimeout(()=>increase(n=>n+150),32);
+    return ()=>window.clearTimeout(timer)
+  },[limit,blocks.length]);
+  const headings = useMemo(() => blocks.filter(b => b.type === "heading"), [blocks]);
   return (
     <div className="markdown-message">
-      {blocks.map((block, index) => renderMarkdownBlock(block, index, onOpenFile))}
+      {headings.length >= 3 && text.length >= 600 && <details className="message-toc">
+        <summary>本条目录 · {headings.length} 节</summary>
+        {headings.map((h,i) => <button key={i} type="button" onClick={e => {
+          const container = e.currentTarget.closest(".markdown-message");
+          container?.querySelectorAll<HTMLElement>(":scope > :is(h1,h2,h3,h4,h5,h6)")[i]?.scrollIntoView({block:"center"});
+        }}>{h.text.replace(/\*\*|`/g,"")}</button>)}
+      </details>}
+      {blocks.slice(0,limit).map((block, index) => renderMarkdownBlock(block, index, onOpenFile))}
     </div>
   );
 }
@@ -344,26 +409,7 @@ function renderMarkdownBlock(block: MarkdownBlock, index: number, onOpenFile?: (
     case "rule":
       return <hr key={index} />;
     case "table":
-      return (
-        <div className="markdown-table-wrap" key={index}>
-          <table>
-            <thead>
-              <tr>{block.headers.map((header, cellIndex) => (
-                <th key={cellIndex} data-align={block.align[cellIndex]}>{renderInlineMarkdown(header, "", onOpenFile)}</th>
-              ))}</tr>
-            </thead>
-            <tbody>
-              {block.rows.map((row, rowIndex) => (
-                <tr key={rowIndex}>
-                  {block.headers.map((_, cellIndex) => (
-                    <td key={cellIndex} data-align={block.align[cellIndex]}>{renderInlineMarkdown(row[cellIndex] ?? "", "", onOpenFile)}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      );
+      return <DataGrid key={index} block={block} onOpenFile={onOpenFile}/>;
     case "paragraph":
       return <p key={index}>{renderInlineMarkdown(block.text, "", onOpenFile)}</p>;
   }
@@ -415,6 +461,8 @@ function snippetPreviewKind(lang?: string): "html" | "svg" | null {
 }
 
 function Snippet({ text, output = false, lang, closed = true }: { text: string; output?: boolean; lang?: string; closed?: boolean }) {
+  const [full, setFull] = useState(false);
+  const [reading,read]=useState(false);
   const [wrap, setWrap] = useState(false);
   const [preview, setPreview] = useState(false);
   useEffect(() => { setPreview(false); }, [lang]);
@@ -422,23 +470,28 @@ function Snippet({ text, output = false, lang, closed = true }: { text: string; 
   const previewKind = !output && closed ? snippetPreviewKind(lang) : null;
   // A code fence still being streamed has no closing ``` yet; highlighting it risks flicker as tokens shift mid-stream.
   // The object itself is kept: React rewrites innerHTML, and drops any text selection, whenever it changes.
+  const lineCount = useMemo(() => text.split("\n").length, [text]);
   const html = useMemo(() => {
     const highlighted = closed ? highlightCode(text, lang) : undefined;
     return highlighted ? { __html: highlighted } : undefined;
   }, [text, lang, closed]);
 
   return (
-    <div className="snippet" data-wrap={wrap}>
+    <div className="snippet" data-full={full || lineCount <= 14} data-wrap={wrap}>
       <div className="snippet-controls">
-        <span>{output ? "输出" : lang ?? "代码"} · {text.split("\n").length} 行</span>
+        <span>{output ? "输出" : lang ?? "代码"} · {lineCount} 行</span>
         {previewKind && (
           <button type="button" aria-pressed={preview} onClick={() => setPreview(v => !v)}>
             {preview ? "源码" : "预览"}
           </button>
         )}
         {!preview && <button type="button" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>自动换行</button>}
+        {!preview && lineCount > 14 && <button type="button" aria-pressed={full} onClick={() => setFull(!full)}>{full ? "收起" : "展开"}</button>}
+        {!output && closed && <button type="button" onClick={() => void saveSnippet(text, lang).catch(e => window.alert("保存失败 " + String(e)))}>另存为</button>}
+        <button type="button" onClick={()=>read(true)}>全屏查找</button>
         <CopyButton text={text} />
       </div>
+      {reading&&<CodeReader text={text} close={()=>read(false)}/>}
       {preview && previewKind === "html" ? (
         <div className="snippet-preview-html">
           <iframe

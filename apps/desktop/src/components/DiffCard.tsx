@@ -1,3 +1,5 @@
+import {confirmAction} from "../utils/confirm";
+import {invoke} from "@tauri-apps/api/core";
 import { memo, useMemo, useState } from "react";
 import type { ApprovalState, ChangedFile, GitFilePatch } from "../types/app";
 import { parseUnifiedDiff, type DiffLine } from "../utils/diffParser";
@@ -8,6 +10,7 @@ import { ChevronDownIcon, ChevronRightIcon, UndoIcon, CheckIcon, RefreshIcon } f
 import "./diffCard.css";
 
 type DiffCardProps = {
+  reviewCwd?: string;
   docked?: boolean;
   branch?: string;
   checkpoint?: boolean;
@@ -89,7 +92,7 @@ function DiffFiles({ files, selectedPath, onSelectFile, expanded, onToggleExpand
       const selected = file.path === selectedPath;
       const name = names?.get(file.path) ?? (files.length > 1 ? file.path : fileNameFromPath(file.path));
       return <div className="diff-item" key={file.path}>
-        <button type="button" className="diff-file" title={file.path} aria-pressed={selected}
+        <button type="button" className="diff-file" data-reveal-file={file.path} title={file.path} aria-pressed={selected}
           aria-label={summary ? `在右侧查看 ${file.path}` : `查看 ${file.path} 的 patch`} onClick={() => onSelectFile(file)}>
           <FileTypeIcon path={file.path} />
           <span className="diff-name">{name}</span>
@@ -282,7 +285,25 @@ export function DiffCard(props: DiffCardProps) {
       <button type="button" aria-pressed={diffMode === "split"} onClick={() => setDiffMode("split")}>并排</button>
     </div>
   );
-  const patch = selected && <PatchBody path={selected.path} patch={selectedPatch} error={selectedPatchError} docked={docked} mode={diffMode} />;
+  const patch = selected && <>
+    {props.reviewCwd && selectedPatch?.sections.map(({title,patch:expected}) =>
+      ["未暂存变更","已暂存变更"].includes(title) && [...expected.matchAll(/^@@ .+$/gm)].map(([heading],index) => {
+        async function apply(action:string) {
+          if (action==="discard" && !await confirmAction("永久丢弃这一段未暂存修改？此操作无法自动恢复。")) return;
+          setGitBusy(true);
+          setGitError("");
+          try {
+            await invoke("review_hunk",{cwd:props.reviewCwd,path:selected!.path,expected,index,action});
+            props.onRefresh?.();
+          } catch(e) {setGitError(String(e));}
+          finally {setGitBusy(false);}
+        }
+        return <div key={title+index} className="review-piece"><code>{heading}</code>
+          {title==="已暂存变更" ? <button disabled={gitBusy} onClick={()=>void apply("unstage")}>撤销暂存</button> : <>
+          <button disabled={gitBusy} onClick={()=>void apply("stage")}>接受并暂存</button>
+          <button disabled={gitBusy} onClick={()=>void apply("discard")}>丢弃此段</button></>}</div>;
+      }))}
+    <PatchBody path={selected.path} patch={selectedPatch} error={selectedPatchError} docked={docked} mode={diffMode} /></>;
 
   async function runGitAction(action: () => Promise<void>) {
     setGitBusy(true);

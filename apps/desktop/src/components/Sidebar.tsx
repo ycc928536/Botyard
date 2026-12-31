@@ -1,9 +1,13 @@
+import {createPortal} from "react-dom";
+import {sortedRows,useSidebarOrder} from "./sidebarOrder";
 import "./sidebar.css";
 import { shortcutLabel, useShortcutKeys } from "./settings/ShortcutSettings";
 import { looseChats } from "../utils/sidebarModel";
 import { PaneDivider } from "./PaneDivider";
 import { RowMenu, type RowAction } from "./RowMenu";
-import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, memo, Suspense, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+
+const LazySessionManager = lazy(() => import("./SessionManager").then(m => ({ default: m.SessionManager })));
 import type { Project, ThreadItem } from "../types/app";
 import { GroupAvatar } from "./GroupAvatar";
 import { BotAvatar } from "./BotAvatar";
@@ -11,6 +15,7 @@ import { relativeTime } from "../utils/relativeTime";
 import { ChevronRightIcon, ClockIcon, FolderIcon, GearIcon, PlusIcon, SearchIcon, SidebarIcon, TasksIcon } from "./Icons";
 
 type SidebarProps = {
+  hoverInfo?:(id:string)=>string;
   activeProjectId: string;
   activeThreadId: string;
   isSettingsOpen: boolean;
@@ -30,6 +35,7 @@ type SidebarProps = {
   botNamesByThread?: Record<string, string>;
   attentionThreadIds?: string[];
   unread?: ReadonlySet<string>;
+  operations?: Record<string,{label:string;detail:string}>;
   threadActivity?: Record<string, string>;
   /** Number of items waiting on the user, per thread (taken from the thread's bot). */
   needsYouByThread?: Record<string, number>;
@@ -37,7 +43,9 @@ type SidebarProps = {
   chats?: ThreadItem[];
   onNewGroupSession?: (thread: ThreadItem) => void;
   onDeleteSession?: (id: string) => void;
+  onDeleteSessions?: (ids: string[]) => void;
   onDeleteGroup?: (groupId: string) => void;
+  onOrganize?: (id: string, patch: Pick<ThreadItem, "pinned" | "favorite" | "tags">) => void;
   onOpenSplit?: (threadId: string) => void;
   blockedChatIds?: string[];
   onOpenSearch?: () => void;
@@ -60,7 +68,7 @@ type SidebarProps = {
   onOpenBot?: (botId: string) => void;
 };
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   activeProjectId,
   activeThreadId,
   isSettingsOpen, tasksOpen = false,
@@ -76,15 +84,15 @@ export function Sidebar({
   onPinProject,
   onRenameProject,
   botNamesByThread,
-  attentionThreadIds, threadActivity, unread,
+  attentionThreadIds, threadActivity, operations, unread,
   needsYouByThread,
   bots,
   memberBots,
-  chats = [], onNewGroupSession, onDeleteGroup, onDeleteSession, onOpenSplit, blockedChatIds = [],
+  chats = [], onNewGroupSession, onDeleteGroup, onDeleteSession, onDeleteSessions, onOpenSplit, blockedChatIds = [],
   botActions,
   onOpenSearch, attentionCount = 0, onOpenTasks,
   needsYouByBot,
-  previewByThread,
+  previewByThread, onOrganize,hoverInfo,
   mode,
   onModeChange,
   onCollapseSidebar,
@@ -161,15 +169,30 @@ export function Sidebar({
   useEffect(() => {
     if (activeProjectId) setExpandedIds(prev => new Set(prev).add(activeProjectId));
   }, [activeProjectId, activeThreadId]);
-  const visibleProjects = useMemo(
-    () => projects.map((project) => ({ project, threads: project.threads.filter(inProject) }))
-      .sort((a, b) => Number(!!b.project.pinned) - Number(!!a.project.pinned)),
-    [projects]
-  );
+  const order=useSidebarOrder();
+  const [manage,setManage]=useState(false);
+  const [hover,showHover]=useState<{id:string;y:number;x:number}>();
+  const timer=useRef<number>(0);
+  function cancelHover(){clearTimeout(timer.current);showHover(undefined)}
+  function hovering(id:string){
+    return {onMouseEnter:(e:React.MouseEvent)=>{
+      if(!id)return;
+      const rect=e.currentTarget.getBoundingClientRect();
+      cancelHover();timer.current=window.setTimeout(()=>showHover({id,y:Math.max(8,Math.min(innerHeight-230,rect.top)),x:rect.right+10}),480);
+    },onMouseLeave:cancelHover,onPointerDownCapture:cancelHover};
+  }
+  useEffect(()=>()=>clearTimeout(timer.current),[]);
+  const visible=(t:ThreadItem)=>!order.layout.archived?.includes(t.id)||t.id===activeThreadId;
+  const manageable=[...projects.flatMap(p=>p.threads.filter(inProject)),...chats.filter(t=>!t.botMain&&!t.botId)];
 
-  const botRows = useMemo(() => (bots ?? [])
-    .map(bot => ({ bot, thread: chats.find(thread => thread.botMain && thread.botId === bot.id) })),
-    [bots, chats]);
+  const orderedProjects=useMemo(()=>sortedRows(projects,order.layout),[projects,order.layout]);
+  const visibleProjects=useMemo(()=>orderedProjects.map(project=>({project,
+    threads:sortedRows(project.threads.filter(inProject).filter(visible),order.layout)})),[orderedProjects,order.layout,activeThreadId]);
+
+  const botRows = useMemo(() => sortedRows((bots ?? []).map(bot=>{
+    const thread=chats.find(t=>t.botMain && t.botId===bot.id);
+    return {id:"bot:"+bot.id,pinned:thread?.pinned,bot,thread};
+  }),order.layout),[bots,chats,order.layout]);
   const deleteDialog = useRef<HTMLDialogElement>(null);
   const [deleteId, setDeleteId] = useState<string>();
   const [foldedGroups, setFoldedGroups] = useState<Set<string>>(new Set());
@@ -187,11 +210,11 @@ export function Sidebar({
       const id = item.groupId ?? item.id;
       if (!rows.has(id) || item.id === activeThreadId) rows.set(id, item);
     }
-    return [...rows.values()];
-  }, [chats, activeThreadId]);
+    return sortedRows([...rows].map(([id,thread])=>({id:"group:"+id,thread})),order.layout);
+  }, [chats, activeThreadId,order.layout]);
   const hasBotResults = botRows.length > 0 || groupRows.length > 0;
   const showBots = sidebarTab === "bots" && (hasBotResults || !!botActions);
-  const loose = looseChats(chats);
+  const loose = sortedRows(looseChats(chats).filter(visible),order.layout);
   const showProjects = sidebarTab === "projects";
   const botAttentionCount = Object.values(needsYouByBot ?? {}).reduce((sum, count) => sum + count, 0)
     + chats.filter(item => attention.has(item.id)).length;
@@ -217,8 +240,18 @@ export function Sidebar({
     deleteDialog.current?.showModal();
   }
 
+  const [tagThread, setTagThread] = useState<ThreadItem>();
+  function organize(thread: ThreadItem): RowAction[] {
+    if (!onOrganize) return [];
+    return [
+      { label: thread.pinned ? "取消置顶会话" : "置顶会话", run: () => onOrganize(thread.id, { pinned: !thread.pinned }) },
+      { label: thread.favorite ? "取消收藏" : "收藏会话", run: () => onOrganize(thread.id, { favorite: !thread.favorite }) },
+      { label: "编辑标签", run: () => setTagThread(thread) }
+    ];
+  }
   function threadRowActions(thread: ThreadItem): RowAction[] {
     return [
+      ...organize(thread), order.action(thread.id),
       ...(onOpenSplit ? [{ label: "在分屏中打开", run: () => onOpenSplit(thread.id) }] : []),
       ...(onDeleteSession ? [{ label: "删除会话", run: () => openDelete(thread.id, true), danger: true }] : []),
     ];
@@ -226,7 +259,22 @@ export function Sidebar({
 
   return (
     <aside data-tauri-drag-region="" className="sidebar" aria-label="会话侧栏" onPointerEnter={onPointerEnter} onPointerLeave={onPointerLeave}>
-      <PaneDivider side="left" />
+      <PaneDivider side="left" />{order.dialog}{order.paintDialog}
+      {manage&&<Suspense fallback={null}><LazySessionManager rows={manageable} layout={order.layout} save={patch=>order.save({...order.layout,...patch})} close={()=>setManage(false)} blocked={[activeThreadId,...blockedChatIds]} remove={onDeleteSession} removeMany={onDeleteSessions}/></Suspense>}
+      {hover&&hoverInfo&&createPortal(<div role="tooltip" className="session-hover" style={{left:hover.x,top:hover.y}}>{hoverInfo(hover.id)}</div>,document.querySelector(".codex-window")??document.body)}
+      {tagThread && <dialog className="session-tags" ref={el => { if (el && !el.open) el.showModal(); }} onCancel={() => setTagThread(undefined)}>
+        <form onSubmit={e => {
+          e.preventDefault();
+          const tags = String(new FormData(e.currentTarget).get("tags")).split(/[,，\s]+/).filter(Boolean);
+          onOrganize?.(tagThread.id, { tags: [...new Set(tags)].slice(0,8) });
+          setTagThread(undefined);
+        }}>
+          <strong>编辑标签 · {tagThread.title}</strong>
+          <input name="tags" aria-label="会话标签" maxLength={120} defaultValue={tagThread.tags?.join(" ")} placeholder="空格或逗号分隔，最多 8 个" />
+          <small>在搜索中输入标签或“收藏”即可筛选。</small>
+          <div><button type="button" onClick={() => setTagThread(undefined)}>取消</button><button>保存</button></div>
+        </form>
+      </dialog>}
       <div className="app-mark" data-tauri-drag-region="">
         <div className="sidebar-brand-title" data-tauri-drag-region="">
           <img width="24" height="24" src="/agentmatrix.png" alt="" /><strong>Botyard</strong>
@@ -235,6 +283,7 @@ export function Sidebar({
           </small>
         </div>
         <div className="sidebar-head-actions">
+          <button type="button" className="sidebar-head-btn" aria-label="管理会话" title="管理会话" onClick={()=>setManage(true)}>☷</button>
           {onCollapseSidebar && (
             <button type="button" className="sidebar-head-btn" aria-label="收起列表" title="收起列表" onClick={onCollapseSidebar}>
               <SidebarIcon size={16} strokeWidth={1.7} aria-hidden="true" />
@@ -294,20 +343,21 @@ export function Sidebar({
                 <small>从上方新建 Bot 或群聊。</small>
               </div>
             )}
-            {botRows.map(({ bot, thread }) => {
-              const botMenuActions: RowAction[] = [
+            {botRows.map(({ bot, thread },i) => {
+              const botMenuActions: RowAction[] = [order.action(botRows[i].id),
+                ...(thread ? organize(thread) : []),
                 ...(onOpenItems ? [{ label: "待办", run: () => onOpenItems(bot.id) }] : []),
                 ...(onOpenBotSettings ? [{ label: "设置", run: () => onOpenBotSettings(bot.id) }] : []),
               ];
               return (
-              <RowMenu key={bot.id} label={bot.name} actions={botMenuActions} className="bot-chat-row">
-                <button type="button" className={`bot-row-item ${thread?.id === activeThreadId ? "active" : ""}`}
+              <Fragment key={bot.id}>{order.heading(botRows,i)}{!order.folded(botRows[i].id)&&<RowMenu key={bot.id} label={bot.name} actions={botMenuActions} className="bot-chat-row">
+                <button {...hovering(thread?.id??"")} {...order.bind(botRows[i],"bots",botRows)} type="button" className={`bot-row-item ${thread?.id === activeThreadId ? "active" : ""}`}
                   aria-current={thread?.id === activeThreadId ? "page" : undefined}
-                  title={`${bot.name} 的主聊天`} onClick={() => onOpenBot?.(bot.id)}>
+                  title={operations?.[thread?.id??""]?.detail || `${bot.name} 的主聊天`} onClick={() => onOpenBot?.(bot.id)}>
                   <BotAvatar name={bot.name} emoji={bot.emoji} className="bot-row-avatar" />
                   <span className="bot-row-text">
-                    <strong>{unread?.has(thread?.id ?? "") && <i className="sidebar-unread" role="img" aria-label="未读" />}{bot.name}</strong>
-                    <small>{threadActivity?.[thread?.id ?? ""] ?? previewByThread?.[thread?.id ?? ""] ?? "开始主聊天"}</small>
+                    <strong>{unread?.has(thread?.id ?? "") && <i className="sidebar-unread" role="img" aria-label="未读" />}{thread?.favorite && "★ "}{thread?.pinned && "↑ "}{bot.name}</strong>
+                    <small>{operations?.[thread?.id ?? ""]?.label ?? threadActivity?.[thread?.id ?? ""] ?? previewByThread?.[thread?.id ?? ""] ?? "开始主聊天"}</small>
                   </span>
                 </button>
                 {!!needsYouByBot?.[bot.id] && <button type="button" className="bot-row-badge"
@@ -315,15 +365,15 @@ export function Sidebar({
                   onClick={event => {event.stopPropagation(); onOpenItems?.(bot.id);}}>
                   {needsYouByBot[bot.id]}
                 </button>}
-              </RowMenu>
+              </RowMenu>}</Fragment>
               );
             })}
-            {groupRows.map(thread => {
+            {groupRows.map(({thread},i) => {
               const key = thread.groupId ?? thread.id;
-              const sessions = chats.filter(item => item.team && (item.groupId ?? item.id) === key);
+              const sessions = sortedRows(chats.filter(item => visible(item) && item.team && (item.groupId ?? item.id) === key),order.layout);
               const folded = sessions.length > 1 && foldedGroups.has(key);
               const current = folded && thread.id === activeThreadId;
-              const groupMenuActions: RowAction[] = [
+              const groupMenuActions: RowAction[] = [order.action(groupRows[i].id),
                 ...(onNewGroupSession ? [{ label: "新开会话", run: () => onNewGroupSession(thread) }] : []),
                 ...(sessions.length > 1 ? [{
                   label: folded ? "展开会话" : "收起会话",
@@ -331,9 +381,9 @@ export function Sidebar({
                 }] : []),
                 ...(onDeleteGroup ? [{ label: "删除群聊", run: () => openDelete(key, false), danger: true }] : []),
               ];
-              return <Fragment key={key}>
+              return <Fragment key={key}>{order.heading(groupRows,i)}{!order.folded(groupRows[i].id)&&<>
                 <RowMenu label={thread.team!.name} actions={groupMenuActions} className="group-line">
-                  <button type="button" className="bot-row-item"
+                  <button {...hovering(thread.id)} {...order.bind(groupRows[i],"teams",groupRows)} type="button" className="bot-row-item" title={operations?.[thread.id]?.detail}
                     aria-current={current ? "page" : undefined}
                     onClick={() => onSelectThread(thread.id)}>
                     <GroupAvatar className="bot-row-avatar group-avatar" members={[...new Set([thread.team!.coordinatorId, ...thread.team!.memberIds])]
@@ -346,19 +396,19 @@ export function Sidebar({
                   </button>
                 </RowMenu>
                 {!folded && <div className="group-sessions-list" role="group" aria-label={`${thread.team!.name} 的会话`}>
-                  {sessions.map(item => {
+                  {sessions.map((item,i) => {
                     const title = item.title === item.team?.name || item.title === "新对话" ? "会话 1" : item.title;
-                    return <RowMenu key={item.id} label={title} actions={threadRowActions(item)} className="group-session-row">
-                      <button type="button" data-thread-id={item.id}
+                    return <Fragment key={item.id}>{order.heading(sessions,i)}{!order.folded(item.id)&&<RowMenu key={item.id} label={title} actions={threadRowActions(item)} className="group-session-row">
+                      <button {...hovering(item.id)} {...order.bind(item,key,sessions)} title={operations?.[item.id]?.detail} type="button" data-thread-id={item.id}
                         aria-current={item.id === activeThreadId ? "page" : undefined}
                         onClick={() => onSelectThread(item.id)}>
-                        <span>{unread?.has(item.id) && <i className="sidebar-unread" role="img" aria-label="未读" />}{title}</span>
-                        {attention.has(item.id) && <i className="attention-dot" role="img" aria-label="待处理" />}
+                        <span>{unread?.has(item.id) && <i className="sidebar-unread" role="img" aria-label="未读" />}{item.pinned && "↑ "}{item.favorite && "★ "}{title}</span>
+                        {operations?.[item.id] && <small>{operations[item.id].label}</small>}{attention.has(item.id) && <i className="attention-dot" role="img" aria-label="待处理" />}
                       </button>
-                    </RowMenu>;
+                    </RowMenu>}</Fragment>;
                   })}
                 </div>}
-              </Fragment>;
+              </>}</Fragment>;
             })}
           </section>
         ) : null}
@@ -377,10 +427,10 @@ export function Sidebar({
             <small>打开项目文件夹，或新建一个独立对话。</small>
           </div>
         ) : null}
-        {showProjects && visibleProjects.map(({ project, threads }) => {
+        {showProjects && visibleProjects.map(({ project, threads },pi) => {
           const isActive = project.id === activeProjectId;
           const isExpanded = expandedIds.has(project.id);
-          const projectMenuActions: RowAction[] = [
+          const projectMenuActions: RowAction[] = [{label:"项目外观",run:()=>order.paint(project.id)},order.action(project.id),
             ...(onRenameProject ? [{ label: "重命名", run: () => editProject(project, "rename") }] : []),
             ...(onPinProject ? [{ label: project.pinned ? "取消置顶" : "置顶项目", run: () => onPinProject(project.id) }] : []),
             { label: "复制路径", run: () => { if (project.path) void copyPath(project.path); }, disabled: !project.path },
@@ -401,9 +451,10 @@ export function Sidebar({
               className={`project-card ${isActive ? "active" : ""} ${isExpanded ? "expanded" : ""}`}
               key={project.id}
             >
-              <RowMenu label={project.name} actions={projectMenuActions} className="project-line">
+              {order.heading(orderedProjects,pi)}
+              {!order.folded(project.id)&&<><RowMenu label={project.name} actions={projectMenuActions} className="project-line">
               <button
-                className="project-header"
+                {...order.bind(project,"projects",orderedProjects)} className="project-header"
                 title={project.path ?? "未绑定目录"}
                 aria-expanded={isExpanded}
                 type="button"
@@ -412,8 +463,8 @@ export function Sidebar({
                 <span className={`project-chevron ${isExpanded ? "open" : ""}`}>
                   <ChevronRightIcon size={14} />
                 </span>
-                <span className="project-icon" aria-hidden="true">
-                  <FolderIcon size={16} />
+                <span className="project-icon" aria-hidden="true" style={{color:order.layout.paint?.[project.id]?.color}}>
+                  {order.layout.paint?.[project.id]?.icon||<FolderIcon size={16} />}
                 </span>
                 <div className="project-info">
                   <strong>{project.pinned && <span className="pin-label">置顶</span>}{project.name}</strong>
@@ -441,12 +492,12 @@ export function Sidebar({
 
               {isExpanded && (
                 <div className="project-threads">
-                  {threads.map((thread) => (
+                  {threads.map((thread,i) => (<Fragment key={thread.id}>{order.heading(threads,i)}{!order.folded(thread.id)&&
                     <RowMenu key={thread.id} label={thread.title} actions={threadRowActions(thread)} className="project-thread-line">
                     <button
-                      className={`thread-row ${thread.id === activeThreadId ? "active" : ""}`}
+                      {...hovering(thread.id)} data-working={!!operations?.[thread.id]} {...order.bind(thread,project.id,threads)} className={`thread-row ${thread.id === activeThreadId ? "active" : ""}`}
                       aria-current={thread.id === activeThreadId ? "page" : undefined}
-                      title={thread.title}
+                      title={operations?.[thread.id]?.detail || [thread.title, ...thread.tags ?? [],previewByThread?.[thread.id]].filter(Boolean).join(" · ")}
                       type="button"
                       onClick={() => onSelectThread(thread.id)}
                     >
@@ -456,7 +507,7 @@ export function Sidebar({
                       <span className="thread-summary">
                         <span className="thread-title">
                           {!threadActivity?.[thread.id] && attention.has(thread.id) && <i className="attention-dot" role="img" aria-label="待处理" />}
-                          {unread?.has(thread.id) && <i className="sidebar-unread" role="img" aria-label="未读" />}{thread.title}
+                          {unread?.has(thread.id) && <i className="sidebar-unread" role="img" aria-label="未读" />}{thread.pinned && "↑ "}{thread.favorite && "★ "}{thread.title}
                         </span>
                         {(botNamesByThread?.[thread.id] || !!needsYouByThread?.[thread.id] || thread.workspaceMode === "isolated" || (thread.runtime && thread.runtime !== "sdk")) && (
                           <span className="thread-meta-line">
@@ -474,26 +525,26 @@ export function Sidebar({
                         ? <small className="thread-activity" data-state={threadActivity[thread.id]}>
                             {threadActivity[thread.id] === "排队中" && <ClockIcon size={12} aria-hidden="true" />}
                             {threadActivity[thread.id] === "运行中" && <i className="thread-spinner" aria-hidden="true" />}
-                            {threadActivity[thread.id]}
+                            {operations?.[thread.id]?.label || threadActivity[thread.id]}
                           </small>
                         : thread.updatedAt && <time>{updatedLabel(thread)}</time>}
                     </button>
-                    </RowMenu>
+                    </RowMenu>}</Fragment>
                   ))}
                 </div>
-              )}
+              )}</>}
             </div>
           );
         })}
         {showProjects && loose.length > 0 && <>
           <div className="project-section-heading"><h3>无项目</h3></div>
-          {loose.map(item => <RowMenu key={item.id} label={item.title} actions={threadRowActions(item)} className="project-thread-line">
-            <button className={`thread-row ${item.id === activeThreadId ? "active" : ""}`} aria-current={item.id === activeThreadId ? "page" : undefined}
+          {loose.map((item,i) => <Fragment key={item.id}>{order.heading(loose,i)}{!order.folded(item.id)&&<RowMenu key={item.id} label={item.title} actions={threadRowActions(item)} className="project-thread-line">
+            <button {...hovering(item.id)} data-working={!!operations?.[item.id]} {...order.bind(item,"loose",loose)} title={operations?.[item.id]?.detail} className={`thread-row ${item.id === activeThreadId ? "active" : ""}`} aria-current={item.id === activeThreadId ? "page" : undefined}
               onClick={() => onSelectThread(item.id)}>
               <span className="thread-dot-lane">{unread?.has(item.id) && <i className="sidebar-unread" role="img" aria-label="未读" />}</span>
-              <span className="thread-title">{item.title}</span><small>{threadActivity?.[item.id]}</small>
+              <span className="thread-title">{item.pinned && "↑ "}{item.favorite && "★ "}{item.title}</span><small>{operations?.[item.id]?.label || threadActivity?.[item.id]}</small>
             </button>
-          </RowMenu>)}
+          </RowMenu>}</Fragment>)}
         </>}
       </div>
 
@@ -556,7 +607,7 @@ export function Sidebar({
       </button>
     </aside>
   );
-}
+});
 
 function updatedLabel(thread: ThreadItem) {
   return thread.updatedAt ? relativeTime(new Date(thread.updatedAt).toISOString()) : "";

@@ -10,25 +10,37 @@ async fn save_chat_export(app: tauri::AppHandle, request: tauri::ipc::Request<'_
     let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
         return Err("导出内容缺失".into());
     };
-    if !matches!(extension.as_str(), "json" | "md" | "html" | "pdf") {
+    let snippet = request.headers().get("x-snippet").is_some();
+    let supported = if snippet {
+        matches!(extension.as_str(), "xlsx" | "csv" | "png" | "txt" | "rs" | "js" | "ts" | "tsx" | "jsx" | "py" | "java" | "go" | "sql" | "css" | "html" | "json" | "md" | "yaml" | "sh" | "xml" | "cpp" | "c" | "toml")
+    } else {
+        matches!(extension.as_str(), "json" | "md" | "html" | "pdf")
+    };
+    if !supported {
         return Err("不支持的导出格式".into());
     }
-    let Some(file) = app.dialog().file()
-        .add_filter(extension.to_uppercase(), &[&extension])
-        .set_file_name(format!("聊天记录.{extension}"))
-        .blocking_save_file() else {
-            return Ok(false);
-        };
-    let path = file.into_path().map_err(|e| e.to_string())?;
-    if path.extension().and_then(|ext| ext.to_str()) != Some(extension.as_str()) {
-        return Err(format!("请使用 .{extension} 扩展名"));
-    }
-    std::fs::write(path, data).map_err(|e| e.to_string())?;
-    Ok(true)
+    let owned_data = data.to_vec();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(file) = app.dialog().file()
+            .add_filter(extension.to_uppercase(), &[&extension])
+            .set_file_name(format!("{}.{extension}", if matches!(extension.as_str(),"xlsx"|"csv") {"表格"} else if snippet { "代码片段" } else { "聊天记录" }))
+            .blocking_save_file() else {
+                return Ok(false);
+            };
+        let path = file.into_path().map_err(|e| e.to_string())?;
+        if path.extension().and_then(|ext| ext.to_str()) != Some(extension.as_str()) {
+            return Err(format!("请使用 .{extension} 扩展名"));
+        }
+        std::fs::write(path, owned_data).map_err(|e| e.to_string())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 mod agy;
 mod mcp_probe;
+mod menu_status;
 mod notifications;
 mod bots;
 mod checkpoint;
@@ -37,8 +49,9 @@ mod team_checks;
 mod settings_store;
 
 use settings_store::{
-    load_run_settings_with_secrets, load_workspace_state_from_path,
-    save_run_settings_with_secrets, save_workspace_state_to_path, KeychainStore, RunSettings,
+    load_attachment_references_from_path, load_run_settings_with_secrets,
+    load_workspace_state_from_path, save_run_settings_with_secrets, save_workspace_state_to_path,
+    KeychainStore, RunSettings,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -184,7 +197,13 @@ fn save_attachment(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) -> R
 }
 
 fn write_attachment(dir: &Path, ext: &str, bytes: &[u8]) -> Result<String, String> {
-    if !(1..=5).contains(&ext.len()) || !ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static ATTACHMENT_SEQ: AtomicU64 = AtomicU64::new(1);
+    let normalized = ext.to_ascii_lowercase();
+    if !matches!(
+        normalized.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "heif" | "svg" | "ico" | "avif"
+    ) {
         return Err("不支持的附件类型".to_string());
     }
     if bytes.is_empty() || bytes.len() > 20 * 1024 * 1024 {
@@ -195,7 +214,8 @@ fn write_attachment(dir: &Path, ext: &str, bytes: &[u8]) -> Result<String, Strin
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let path = dir.join(format!("paste-{nanos}.{ext}"));
+    let seq = ATTACHMENT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("paste-{nanos}-{seq}.{normalized}"));
     std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
     Ok(path.to_string_lossy().to_string())
 }
@@ -235,10 +255,10 @@ fn prune_attachments(dir: &Path, referenced: &str, max_age: std::time::Duration,
 fn prune_unused_attachments(app: &tauri::AppHandle) {
     let Ok(home) = app.path().home_dir() else { return };
     let Ok(db) = settings_db_path(app) else { return };
-    let Ok(Some(state)) = load_workspace_state_from_path(&db) else { return };
+    let Ok(Some(referenced)) = load_attachment_references_from_path(&db) else { return };
     prune_attachments(
         &home.join(".agentmatrix").join("attachments"),
-        &state.to_string(),
+        &referenced,
         ATTACHMENT_MAX_AGE,
         std::time::SystemTime::now(),
     );
@@ -644,59 +664,112 @@ fn remove_task_worktree(app: tauri::AppHandle, cwd: String) -> Result<(), String
     Ok(())
 }
 
-fn cap_command_output(bytes: &[u8]) -> String {
-    const MAX_BYTES: usize = 256 * 1024;
-    if bytes.len() <= MAX_BYTES {
-        String::from_utf8_lossy(bytes).into_owned()
-    } else {
-        let head = String::from_utf8_lossy(&bytes[..MAX_BYTES]).into_owned();
-        format!("{head}\n…（输出过长，已截断至 256 KB）")
-    }
-}
+const WORKSPACE_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-#[tauri::command(async)]
-fn run_workspace_command(cwd: String, command: String) -> Result<WorkspaceCommandOutput, String> {
-    use std::process::{Command, Stdio};
-    let trimmed = command.trim();
-    if trimmed.is_empty() {
-        return Err("请输入要执行的命令".to_string());
-    }
-    let dir = validate_existing_directory(&cwd)?;
-    let started = std::time::Instant::now();
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = Command::new("cmd");
-        c.args(["/C", trimmed]);
-        c
-    };
-    #[cfg(not(target_os = "windows"))]
-    let mut cmd = {
-        let shell = if Path::new("/bin/zsh").is_file() { "/bin/zsh" } else { "/bin/sh" };
-        let mut c = Command::new(shell);
-        c.args(["-lc", trimmed]);
-        c
-    };
-
-    if let Ok(search_path) = agent_cli::tool_search_path() {
-        if !search_path.is_empty() {
-            cmd.env("PATH", &search_path);
+#[tauri::command]
+async fn run_workspace_command(cwd: String, command: String) -> Result<WorkspaceCommandOutput, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::process::{Command, Stdio};
+        let trimmed = command.trim();
+        if trimmed.is_empty() {
+            return Err("请输入要执行的命令".to_string());
         }
-    }
-    let output = cmd
-        .current_dir(&dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|error| format!("执行命令失败：{error}"))?;
+        let dir = validate_existing_directory(&cwd)?;
+        let started = std::time::Instant::now();
+        #[cfg(target_os = "windows")]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", trimmed]);
+            c
+        };
+        #[cfg(not(target_os = "windows"))]
+        let mut cmd = {
+            use std::os::unix::process::CommandExt;
+            let shell = if Path::new("/bin/zsh").is_file() { "/bin/zsh" } else { "/bin/sh" };
+            let mut c = Command::new(shell);
+            c.args(["-lc", trimmed]);
+            c.process_group(0);
+            c
+        };
 
-    Ok(WorkspaceCommandOutput {
-        stdout: cap_command_output(&output.stdout),
-        stderr: cap_command_output(&output.stderr),
-        exit_code: output.status.code().unwrap_or(-1),
-        duration_ms: started.elapsed().as_millis() as u64,
-        cwd: dir.to_string_lossy().into_owned(),
+        if let Ok(search_path) = agent_cli::tool_search_path_sync() {
+            if !search_path.is_empty() {
+                cmd.env("PATH", &search_path);
+            }
+        }
+        let mut child = cmd
+            .current_dir(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("执行命令失败：{error}"))?;
+        let pid = child.id();
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+        let out_thread = std::thread::spawn(move || {
+            let mut buf = String::new();
+            if let Some(pipe) = stdout_pipe {
+                drain_terminal_pipe(pipe, 256 * 1024, |chunk, truncated| {
+                    if truncated {
+                        buf.push_str("\n…（输出过长，已截断至 256 KB）");
+                    } else {
+                        buf.push_str(&chunk);
+                    }
+                });
+            }
+            buf
+        });
+        let err_thread = std::thread::spawn(move || {
+            let mut buf = String::new();
+            if let Some(pipe) = stderr_pipe {
+                drain_terminal_pipe(pipe, 256 * 1024, |chunk, truncated| {
+                    if truncated {
+                        buf.push_str("\n…（输出过长，已截断至 256 KB）");
+                    } else {
+                        buf.push_str(&chunk);
+                    }
+                });
+            }
+            buf
+        });
+
+        let mut timed_out = false;
+        let status = loop {
+            match child.try_wait().map_err(|error| format!("等待命令失败：{error}"))? {
+                Some(status) => break Some(status),
+                None if started.elapsed() >= WORKSPACE_COMMAND_TIMEOUT => {
+                    timed_out = true;
+                    send_terminal_term(pid);
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    if terminal_process_alive(pid) {
+                        send_terminal_kill(pid);
+                    }
+                    let _ = child.wait();
+                    break None;
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(40)),
+            }
+        };
+        let stdout = out_thread.join().unwrap_or_default();
+        let mut stderr = err_thread.join().unwrap_or_default();
+        if timed_out {
+            if !stderr.is_empty() && !stderr.ends_with('\n') {
+                stderr.push('\n');
+            }
+            stderr.push_str("命令执行超时（120 秒），已自动终止。");
+        }
+
+        Ok(WorkspaceCommandOutput {
+            stdout,
+            stderr,
+            exit_code: status.and_then(|s| s.code()).unwrap_or(-1),
+            duration_ms: started.elapsed().as_millis() as u64,
+            cwd: dir.to_string_lossy().into_owned(),
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(Default)]
@@ -785,9 +858,16 @@ fn start_workspace_command(
         c
     };
 
-    if let Ok(search_path) = agent_cli::tool_search_path() {
+    if let Ok(search_path) = agent_cli::tool_search_path_sync() {
         if !search_path.is_empty() {
             cmd.env("PATH", &search_path);
+        }
+    }
+
+    {
+        let map = runs.0.lock().unwrap_or_else(|e| e.into_inner());
+        if map.contains_key(&run_id) {
+            return Err("该终端命令 ID 已在运行中".to_string());
         }
     }
 
@@ -800,7 +880,8 @@ fn start_workspace_command(
         .map_err(|error| format!("启动命令失败：{error}"))?;
 
     let pid = child.id();
-    if let Ok(mut map) = runs.0.lock() {
+    {
+        let mut map = runs.0.lock().unwrap_or_else(|e| e.into_inner());
         map.insert(run_id.clone(), pid);
     }
 
@@ -857,14 +938,25 @@ fn start_workspace_command(
     Ok(())
 }
 
+#[cfg(not(target_os = "windows"))]
+fn unix_kill_group(pid: u32, signal: i32) -> i32 {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    let Ok(pgid) = i32::try_from(pid) else { return -1 };
+    if pgid <= 0 {
+        return -1;
+    }
+    unsafe { kill(-pgid, signal) }
+}
+
 /// Sends TERM to a terminal-run child process and its process group (it was spawned with
 /// `process_group(0)` on Unix).
 fn send_terminal_term(pid: u32) {
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = std::process::Command::new("/bin/kill")
-            .args(["-TERM", &format!("-{pid}")])
-            .status();
+        const SIGTERM: i32 = 15;
+        let _ = unix_kill_group(pid, SIGTERM);
     }
     #[cfg(target_os = "windows")]
     {
@@ -878,9 +970,8 @@ fn send_terminal_term(pid: u32) {
 fn send_terminal_kill(pid: u32) {
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = std::process::Command::new("/bin/kill")
-            .args(["-KILL", &format!("-{pid}")])
-            .status();
+        const SIGKILL: i32 = 9;
+        let _ = unix_kill_group(pid, SIGKILL);
     }
     #[cfg(target_os = "windows")]
     {
@@ -895,16 +986,13 @@ fn send_terminal_kill(pid: u32) {
 fn terminal_process_alive(pid: u32) -> bool {
     #[cfg(not(target_os = "windows"))]
     {
-        // `pid` is the process GROUP leader (it was spawned with `process_group(0)`), but the
-        // leader itself (e.g. the wrapping shell) can exit while a child it started is still
-        // running in that same group and ignoring TERM — checking only the leader's own pid would
-        // then wrongly report the group as gone. A negative pid targets the whole group: this
-        // succeeds as long as any process in it still exists.
-        std::process::Command::new("/bin/kill")
-            .args(["-0", &format!("-{pid}")])
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
+        // `pid` is the process GROUP leader (it was spawned with `process_group(0)`). Sending
+        // signal 0 to `-pid` succeeds as long as any process in the group still exists (or
+        // returns EPERM if owned by another user).
+        if unix_kill_group(pid, 0) == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().raw_os_error() == Some(1)
     }
     #[cfg(target_os = "windows")]
     {
@@ -1056,21 +1144,38 @@ fn list_directory(cwd: String, path: String) -> Result<Vec<DirEntry>, String> {
     Ok(entries)
 }
 
-#[tauri::command(async)]
-fn read_file(cwd: String, path: String) -> Result<String, String> {
-    let full_path = resolve_existing_workspace_path(&cwd, &path)?;
-    std::fs::read_to_string(&full_path)
-        .map_err(|error| format!("Failed to read {}: {}", full_path.display(), error))
+const MAX_READ_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
+#[tauri::command]
+async fn read_file(cwd: String, path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let full_path = resolve_existing_workspace_path(&cwd, &path)?;
+        let len = full_path
+            .metadata()
+            .map_err(|error| format!("Failed to read {}: {}", full_path.display(), error))?
+            .len();
+        if len > MAX_READ_FILE_BYTES {
+            return Err("文件超过 10MB，无法在内置编辑器中打开".to_string());
+        }
+        std::fs::read_to_string(&full_path)
+            .map_err(|error| format!("Failed to read {}: {}", full_path.display(), error))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn write_file(cwd: String, path: String, content: String) -> Result<(), String> {
-    let full_path = resolve_writable_workspace_path(&cwd, &path)?;
-    if let Some(parent) = full_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    std::fs::write(&full_path, &content)
-        .map_err(|error| format!("Failed to write {}: {}", full_path.display(), error))
+async fn write_file(cwd: String, path: String, content: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let full_path = resolve_writable_workspace_path(&cwd, &path)?;
+        if let Some(parent) = full_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(&full_path, &content)
+            .map_err(|error| format!("Failed to write {}: {}", full_path.display(), error))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(serde::Serialize)]
@@ -1081,32 +1186,40 @@ struct ReferencedFile {
 
 const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
 
-#[tauri::command(async)]
-fn read_referenced_file(cwd: String, path: String) -> Result<ReferencedFile, String> {
-    if cwd.trim().is_empty() {
-        return Err("当前对话没有关联项目目录".to_string());
-    }
-    let root = Path::new(cwd.trim()).canonicalize().map_err(|error| error.to_string())?;
-    let target = resolve_editor_target_path(&cwd, &path)?
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    let relative = target
-        .strip_prefix(&root)
-        .map_err(|_| "该文件不在当前项目目录内，无法预览".to_string())?;
-    if target.metadata().map_err(|error| error.to_string())?.len() > MAX_PREVIEW_BYTES {
-        return Err("文件超过 2MB，无法预览".to_string());
-    }
-    Ok(ReferencedFile {
-        path: relative.to_string_lossy().replace('\\', "/"),
-        content: std::fs::read_to_string(&target).map_err(|error| format!("无法读取文件：{error}"))?,
+#[tauri::command]
+async fn read_referenced_file(cwd: String, path: String) -> Result<ReferencedFile, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if cwd.trim().is_empty() {
+            return Err("当前对话没有关联项目目录".to_string());
+        }
+        let root = Path::new(cwd.trim()).canonicalize().map_err(|error| error.to_string())?;
+        let target = resolve_editor_target_path(&cwd, &path)?
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        let relative = target
+            .strip_prefix(&root)
+            .map_err(|_| "该文件不在当前项目目录内，无法预览".to_string())?;
+        if target.metadata().map_err(|error| error.to_string())?.len() > MAX_PREVIEW_BYTES {
+            return Err("文件超过 2MB，无法预览".to_string());
+        }
+        Ok(ReferencedFile {
+            path: relative.to_string_lossy().replace('\\', "/"),
+            content: std::fs::read_to_string(&target).map_err(|error| format!("无法读取文件：{error}"))?,
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-#[tauri::command(async)]
-fn search_workspace_files(cwd: String, query: String, limit: Option<usize>) -> Result<Vec<String>, String> {
-    let root = validate_existing_directory(&cwd)?;
-    let max_results = limit.unwrap_or(18).clamp(1, 50);
-    Ok(find_workspace_files(&root, &query, max_results))
+#[tauri::command]
+async fn search_workspace_files(cwd: String, query: String, limit: Option<usize>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = validate_existing_directory(&cwd)?;
+        let max_results = limit.unwrap_or(18).clamp(1, 50);
+        Ok(find_workspace_files(&root, &query, max_results))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn find_workspace_files(root: &Path, raw_query: &str, max_results: usize) -> Vec<String> {
@@ -1139,6 +1252,13 @@ fn find_workspace_files(root: &Path, raw_query: &str, max_results: usize) -> Vec
             if ft.is_dir() {
                 if name.starts_with('.') || EDITOR_SEARCH_IGNORED_DIRS.iter().any(|ignored| *ignored == name) {
                     continue;
+                }
+                if let Ok(rel)=path.strip_prefix(root) {
+                    let folder=format!("{}/",rel.to_string_lossy().replace('\\',"/"));
+                    let lower=folder.to_lowercase();
+                    if !tokens.is_empty() && tokens.iter().all(|tok|lower.contains(tok)){
+                        matches.push((if name.to_lowercase().starts_with(&needle){0}else{2},name.len(),folder.len(),folder));
+                    }
                 }
                 queue.push_back(path);
                 continue;
@@ -1175,16 +1295,28 @@ fn find_workspace_files(root: &Path, raw_query: &str, max_results: usize) -> Vec
     matches.into_iter().take(max_results).map(|(_, _, _, p)| p).collect()
 }
 
-#[tauri::command(async)]
-fn open_in_editor(
+#[tauri::command]
+async fn open_in_editor(
     cwd: String,
     path: String,
     line: Option<u32>,
     column: Option<u32>,
     app: Option<String>,
 ) -> Result<(), String> {
-    let target = resolve_editor_target_path(&cwd, &path)?;
-    launch_file_in_editor(&target, line, column, app.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = resolve_editor_target_path(&cwd, &path)?
+            .canonicalize()
+            .map_err(|error| format!("无法访问文件：{error}"))?;
+        if !cwd.trim().is_empty() {
+            let root = validate_existing_directory(&cwd)?;
+            if !target.starts_with(&root) {
+                return Err("只能在编辑器中打开当前项目目录内的文件".to_string());
+            }
+        }
+        launch_file_in_editor(&target, line, column, app.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn validate_existing_directory(cwd: &str) -> Result<PathBuf, String> {
@@ -1227,7 +1359,7 @@ fn open_in_terminal(cwd: String, app: Option<String>) -> Result<(), String> {
         if status.success() {
             return Ok(());
         }
-        return Err(format!("未找到或无法打开终端应用：{app_name}"));
+        Err(format!("未找到或无法打开终端应用：{app_name}"))
     }
     #[cfg(target_os = "windows")]
     {
@@ -1272,13 +1404,21 @@ fn editor_goto_spec(file: &Path, line: Option<u32>, column: Option<u32>) -> Stri
 
 fn launch_cli_editor(bin: &str, args: &[String]) -> bool {
     use std::process::{Command, Stdio};
-    Command::new(bin)
+    match Command::new(bin)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .is_ok()
+    {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 fn launch_file_in_editor(file: &Path, line: Option<u32>, column: Option<u32>, app: Option<&str>) -> Result<(), String> {
@@ -1402,7 +1542,7 @@ fn open_directory(cwd: String, target: Option<String>, app: Option<String>) -> R
             }
             _ => {
                 if let Some(cli) = find_idea_cli() {
-                    if launch_cli_editor(cli.to_string_lossy().as_ref(), &[dir_arg.clone()]) {
+                    if launch_cli_editor(cli.to_string_lossy().as_ref(), std::slice::from_ref(&dir_arg)) {
                         return Ok(());
                     }
                 }
@@ -1420,7 +1560,7 @@ fn open_directory(cwd: String, target: Option<String>, app: Option<String>) -> R
                     }
                 }
                 for bin in ["cursor", "code", "zed"] {
-                    if launch_cli_editor(bin, &[dir_arg.clone()]) {
+                    if launch_cli_editor(bin, std::slice::from_ref(&dir_arg)) {
                         return Ok(());
                     }
                 }
@@ -1482,16 +1622,56 @@ fn skill_file(path: &str) -> Result<std::path::PathBuf, String> {
 
 #[tauri::command(async)]
 fn reveal_skill(path: String) -> Result<(), String> {
-    let target = skill_file(&path)?;
-    let status = std::process::Command::new("/usr/bin/open")
-        .arg("-R")
-        .arg(&target)
-        .status()
-        .map_err(|error| format!("无法打开 Finder：{error}"))?;
-    if status.success() {
+    reveal_in_finder(skill_file(&path)?)
+}
+
+#[tauri::command(async)]
+fn reveal_project_file(cwd: String, path: String) -> Result<(), String> {
+    reveal_in_finder(PathBuf::from(project_file_path(cwd, path)?))
+}
+
+#[tauri::command(async)]
+fn project_file_path(cwd: String, path: String) -> Result<String, String> {
+    let root = validate_existing_directory(&cwd)?;
+    let target = resolve_editor_target_path(&cwd, &path)?.canonicalize().map_err(|e| e.to_string())?;
+    if !target.starts_with(&root) || !target.is_file() {
+        return Err("只能在访达中显示当前项目中的文件".into());
+    }
+    Ok(target.to_string_lossy().into_owned())
+}
+
+fn reveal_in_finder(target: PathBuf) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("/usr/bin/open")
+            .arg("-R")
+            .arg(&target)
+            .status()
+            .map_err(|error| format!("无法打开 Finder：{error}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("无法在 Finder 中显示".into())
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut child = std::process::Command::new("explorer")
+            .arg(format!("/select,{}", target.to_string_lossy()))
+            .spawn()
+            .map_err(|error| format!("无法打开资源管理器：{error}"))?;
+        std::thread::spawn(move || { let _ = child.wait(); });
         Ok(())
-    } else {
-        Err("无法在 Finder 中显示".into())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let parent = target.parent().unwrap_or(&target);
+        let mut child = std::process::Command::new("xdg-open")
+            .arg(parent)
+            .spawn()
+            .map_err(|error| format!("无法打开文件管理器：{error}"))?;
+        std::thread::spawn(move || { let _ = child.wait(); });
+        Ok(())
     }
 }
 
@@ -1641,7 +1821,11 @@ fn idea_open_args(file: &Path, line: Option<u32>, column: Option<u32>) -> Vec<St
             args.push(c.to_string());
         }
     }
-    args.push(file.to_string_lossy().into_owned());
+    let file_arg = file.to_string_lossy().into_owned();
+    if file_arg.starts_with('-') {
+        args.push("--".to_string());
+    }
+    args.push(file_arg);
     args
 }
 
@@ -1682,13 +1866,16 @@ fn launch_in_idea(file: &Path, line: Option<u32>, column: Option<u32>) -> Result
 
     let args = idea_open_args(file, line, column);
     if let Some(cli) = find_idea_cli() {
-        Command::new(&cli)
+        let mut child = Command::new(&cli)
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|error| format!("启动 IntelliJ IDEA 失败：{error}"))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         return Ok(());
     }
 
@@ -2026,6 +2213,56 @@ fn diff_allowed_statuses(args: &[&str]) -> &'static [i32] {
     }
 }
 
+fn single_hunk(diff: &str, index: usize) -> Result<String, String> {
+    let offsets: Vec<_> = diff.match_indices("\n@@ ").map(|(i,_)| i+1).collect();
+    let start = *offsets.get(index).ok_or("未找到变更段")?;
+    let end = offsets.get(index+1).copied().unwrap_or(diff.len());
+    if diff.contains("\ndiff --git ") || diff.contains("\nold mode ") || diff.contains("\nnew file mode ") || diff.contains("\ndeleted file mode ") || diff.contains("\nrename from ") {
+        return Err("仅支持普通文本修改".into());
+    }
+    Ok(format!("{}{}", &diff[..offsets[0]], &diff[start..end]))
+}
+
+#[tauri::command]
+async fn review_hunk(cwd: String, path: String, expected: String, index: usize, action: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        validate_git_relative_path(&path)?;
+        let root = git_repository_root(&cwd)?;
+        let mut cmd = Command::new("git");
+        cmd.current_dir(&root).args(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv"]);
+        if action == "unstage" {
+            cmd.arg("--cached");
+        }
+        let out = cmd.args(["--", &path]).output().map_err(|e| e.to_string())?;
+        if !out.status.success() || out.stdout != expected.as_bytes() {
+            return Err("差异已变化，请刷新后重试".into());
+        }
+        let patch = single_hunk(&expected, index)?;
+        let mut apply = Command::new("git");
+        apply.current_dir(&root).args(["apply", "--whitespace=nowarn"]);
+        match action.as_str() {
+            "stage" => { apply.arg("--cached"); }
+            "unstage" => { apply.args(["--cached", "--reverse"]); }
+            "discard" => { apply.arg("--reverse"); }
+            _ => return Err("未知操作".into()),
+        }
+        let mut child = apply.stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+        let mut stdin = child.stdin.take().ok_or_else(|| "无法打开 git stdin".to_string())?;
+        let writer = std::thread::spawn(move || stdin.write_all(patch.as_bytes()));
+        let result = child.wait_with_output().map_err(|e| e.to_string())?;
+        let written = writer.join().map_err(|_| "写入补丁线程失败".to_string())?;
+        written.map_err(|e| e.to_string())?;
+        if !result.status.success() {
+            return Err(String::from_utf8_lossy(&result.stderr).to_string());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn build_git_file_patch_sections<F>(
     path: &str,
     status: ChangedFileStatus,
@@ -2060,7 +2297,18 @@ fn build_git_file_patch(repository: &Path, path: &str, status: ChangedFileStatus
         validate_existing_git_file_path(repository, path)?;
     }
     build_git_file_patch_sections(path, status, |args| {
-        run_git_with_allowed_statuses(repository, args, diff_allowed_statuses(args))
+        let allowed = diff_allowed_statuses(args);
+        if args.first() == Some(&"diff") {
+            let mut normalized = Vec::with_capacity(args.len() + 3);
+            normalized.push("--literal-pathspecs");
+            normalized.push("diff");
+            normalized.push("--no-ext-diff");
+            normalized.push("--no-textconv");
+            normalized.extend_from_slice(&args[1..]);
+            run_git_with_allowed_statuses(repository, &normalized, allowed)
+        } else {
+            run_git_with_allowed_statuses(repository, args, allowed)
+        }
     })
 }
 
@@ -2080,6 +2328,107 @@ fn parse_numstat_count(value: &str) -> Option<u32> {
     value.parse().ok()
 }
 
+#[tauri::command]
+async fn peek_file(cwd: String, path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Read;
+        let full = resolve_existing_workspace_path(&cwd, &path)?;
+        if !full.is_file() {
+            return Err("无法预览".into());
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(full)
+            .map_err(|e| e.to_string())?
+            .take(4096)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.contains(&0) {
+            return Err("二进制文件".into());
+        }
+        Ok(String::from_utf8_lossy(&bytes).lines().take(12).collect::<Vec<_>>().join("\n"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn maintain_db(app: tauri::AppHandle) -> Result<(), String> {
+    let path = settings_db_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if !path.exists() {
+            return Ok(());
+        }
+        let backup = path.with_extension("daily.sqlite");
+        if backup
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|d| d.as_secs() < 86400)
+        {
+            return Ok(());
+        }
+        let db = rusqlite::Connection::open(&path).map_err(|e| e.to_string())?;
+        db.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
+        db.execute_batch("PRAGMA optimize;").map_err(|e| e.to_string())?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp = path.with_extension(format!("{}-{nanos}.partial", std::process::id()));
+        if let Err(e) = db.execute("VACUUM INTO ?1", [temp.to_string_lossy().as_ref()]) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(e.to_string());
+        }
+        std::fs::rename(&temp, backup).map_err(|e| {
+            let _ = std::fs::remove_file(&temp);
+            e.to_string()
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn codex_home() -> Option<std::path::PathBuf> {
+    use std::{env, path::PathBuf};
+    env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")))
+}
+
+#[tauri::command]
+async fn codex_config_model() -> Option<String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let config = std::fs::read_to_string(codex_home()?.join("config.toml"))
+            .ok()?
+            .parse::<toml::Table>()
+            .ok()?;
+        Some(config.get("model")?.as_str()?.to_owned())
+    })
+    .await
+    .ok()?
+}
+
+#[tauri::command]
+async fn codex_model_list() -> Option<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let bytes = std::fs::read(codex_home()?.join("models_cache.json")).ok()?;
+        let cache: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        Some(
+            cache
+                .get("models")?
+                .as_array()?
+                .iter()
+                .filter(|m| m["visibility"] == "list")
+                .filter_map(|m| m["slug"].as_str().map(str::to_owned))
+                .collect(),
+        )
+    })
+    .await
+    .ok()?
+}
+
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -2088,11 +2437,17 @@ pub fn run() {
         .manage(agy::Agy::default())
         .manage(TerminalRuns::default())
         .setup(|app| {
+            #[cfg(target_os="macos")]
+            if let Err(e)=menu_status::setup(app) { eprintln!("Botyard menu: {e}"); }
             let handle = app.handle().clone();
             std::thread::spawn(move || prune_unused_attachments(&handle));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            menu_status::open_companion,menu_status::show_main,menu_status::hide_main,
+            maintain_db,peek_file,
+            menu_status::menu_status,
+            menu_status::wake_binding,
             save_chat_export,
             agent_cli::detect_agent_clis,
             agent_cli::tool_search_path,
@@ -2105,6 +2460,7 @@ pub fn run() {
             current_git_branch,
             load_git_diff_summary,
             load_git_change_marks,
+            review_hunk,
             load_git_file_patch,
             create_task_worktree,
             team_git::team_base, team_git::team_snapshot, team_git::team_patch,
@@ -2122,6 +2478,8 @@ pub fn run() {
             list_directory,
             read_file,
             read_referenced_file,
+            project_file_path,
+            reveal_project_file,
             search_workspace_files,
             write_file,
             open_in_editor,
@@ -2186,7 +2544,10 @@ mod tests {
         }
         std::fs::write(root.join("module/src/Deep.java"), "class Deep {}").unwrap();
 
-        let found = read_referenced_file(root.to_string_lossy().into_owned(), "Deep.java".into());
+        let found = tauri::async_runtime::block_on(read_referenced_file(
+            root.to_string_lossy().into_owned(),
+            "Deep.java".into(),
+        ));
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(found.unwrap().path, "module/src/Deep.java");
     }
@@ -2200,10 +2561,10 @@ mod tests {
         std::fs::write(base.join("secret.txt"), "no").unwrap();
         let cwd = root.to_string_lossy().into_owned();
 
-        let found = read_referenced_file(cwd.clone(), "Dialect.java".into()).unwrap();
+        let found = tauri::async_runtime::block_on(read_referenced_file(cwd.clone(), "Dialect.java".into())).unwrap();
         assert_eq!((found.path.as_str(), found.content.as_str()), ("src/db/Dialect.java", "class A {}"));
-        assert!(read_referenced_file(cwd.clone(), "../secret.txt".into()).is_err());
-        assert!(read_referenced_file(cwd, base.join("secret.txt").to_string_lossy().into_owned()).is_err());
+        assert!(tauri::async_runtime::block_on(read_referenced_file(cwd.clone(), "../secret.txt".into())).is_err());
+        assert!(tauri::async_runtime::block_on(read_referenced_file(cwd, base.join("secret.txt").to_string_lossy().into_owned())).is_err());
         let _ = std::fs::remove_dir_all(base);
     }
 
@@ -2616,7 +2977,7 @@ mod tests {
         run_git(&root, &["config", "user.name", "test"]).unwrap();
         std::fs::write(root.join("hello.txt"), "hello\n").unwrap();
 
-        let out = run_workspace_command(cwd.clone(), "echo botyard-ok".into()).unwrap();
+        let out = tauri::async_runtime::block_on(run_workspace_command(cwd.clone(), "echo botyard-ok".into())).unwrap();
         assert_eq!(out.exit_code, 0);
         assert!(out.stdout.contains("botyard-ok"));
 
@@ -3114,26 +3475,11 @@ mod tests {
         assert!(child_gone, "the orphaned TERM-ignoring child should have been killed too");
         assert!(runs.0.lock().unwrap().is_empty());
     }
-}
 
-fn codex_home() -> Option<std::path::PathBuf> {
-    use std::{env, path::PathBuf};
-    env::var_os("CODEX_HOME").map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")))
-}
-
-#[tauri::command]
-fn codex_config_model() -> Option<String> {
-    let config = std::fs::read_to_string(codex_home()?.join("config.toml")).ok()?.parse::<toml::Table>().ok()?;
-    Some(config.get("model")?.as_str()?.to_owned())
-}
-
-#[tauri::command(async)]
-fn codex_model_list() -> Option<Vec<String>> {
-    let bytes = std::fs::read(codex_home()?.join("models_cache.json")).ok()?;
-    let cache: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    Some(cache.get("models")?.as_array()?.iter()
-        .filter(|m| m["visibility"] == "list")
-        .filter_map(|m| m["slug"].as_str().map(str::to_owned))
-        .collect())
+    #[test]
+    fn extracts_only_selected_hunk() {
+        let patch = "header\n@@ -1 +1 @@\n-a\n+b\n@@ -9 +9 @@\n-x\n+y\n";
+        assert_eq!(single_hunk(patch, 1).unwrap(), "header\n@@ -9 +9 @@\n-x\n+y\n");
+        assert!(single_hunk(patch, 2).is_err());
+    }
 }

@@ -116,3 +116,15 @@ it("only re-runs the message search when the search terms change, not on every r
   fireEvent.keyDown(input, { key: "ArrowUp" });
   expect(searchMessages).toHaveBeenCalledTimes(1);
 });
+
+it("filters by category, restores input focus and lists recent conversations first",()=>{
+  const {onOpenThread}=renderDialog({threads:threads.map((t,i)=>({...t,updatedAt:i+1}))});
+  expect(screen.getAllByRole("option")[0]).toHaveTextContent(threads[1].title);
+  fireEvent.click(screen.getByRole("button",{name:"操作"}));
+  expect(screen.getAllByRole("option")).toHaveLength(1);
+  expect(screen.getByRole("combobox")).toHaveFocus();
+  fireEvent.click(screen.getByRole("button",{name:"消息"}));
+  expect(screen.queryByRole("option")).toBeNull();
+  fireEvent.keyDown(screen.getByRole("combobox"),{key:"Enter"});
+  expect(onOpenThread).not.toHaveBeenCalled();
+});

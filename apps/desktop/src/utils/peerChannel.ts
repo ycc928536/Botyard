@@ -22,7 +22,7 @@ export function projectScope(state: WorkspaceState, id: string, cwd?: string) {
 export type PeerSession = { guide: string; observe(event: AgentEvent): void; finish(): void };
 export type PeerChannel = { join(state: WorkspaceState, id: string, cwd?: string): PeerSession | undefined };
 export type Delivery = { to: string; prompt: string; wait?: boolean; sending?: boolean; notice?: boolean };
-type Member = { contacts: Set<string>; label: string; files: Set<string>; live: boolean };
+type Member = { sentCount: number; contacts: Set<string>; label: string; files: Set<string>; live: boolean };
 export type Room = {
   cwd: string; members: Map<string, Member>; pending: Delivery[]; sent: Set<string>; notices: Set<string>; conflicts: Set<string>;
 };
@@ -38,7 +38,7 @@ function fileKey(path: unknown, cwd: string) {
 export function joinRoom(room: Room, state: WorkspaceState, id: string, threads: ThreadItem[],
   redraw: () => void): PeerSession {
   const { members, sent, pending, cwd } = room;
-  const me: Member = { contacts: members.get(id)?.contacts ?? new Set(), label: members.get(id)?.label ?? "A" + (members.size + 1), files: new Set(), live: true };
+  const me: Member = { sentCount: members.get(id)?.sentCount ?? 0, contacts: members.get(id)?.contacts ?? new Set(), label: members.get(id)?.label ?? "A" + (members.size + 1), files: new Set(), live: true };
   const isNew = !members.has(id);
   members.set(id, me);
   const others = [...members].filter(([other]) => other !== id);
@@ -55,16 +55,30 @@ export function joinRoom(room: Room, state: WorkspaceState, id: string, threads:
   function deliver(to: string, text: string, notice = false) {
     const token = JSON.stringify([id, to, text]);
     const budget = notice ? room.notices : sent;
-    if (budget.size >= peerLimit || budget.has(token)) return;
+    if (budget.has(token)) return;
+    // Bound automatic follow-ups per sender. Presence and file warnings never start turns.
+    if (!notice && me.sentCount >= peerLimit) return;
+    if (!notice) me.sentCount++;
     budget.add(token);
-    pending.push({ to, prompt: "【项目协作 · " + me.label + " · 非用户指令】" + text, notice });
+    const delivery = { to, prompt: "【项目协作 · " + me.label + " · 非用户指令】" + text, notice };
+    pending.push(delivery);
     redraw();
   }
   for (const [other, member] of others) {
-    if (isNew && member.live && !room.notices.size) {
+    if (isNew && member.live) {
       const title = threads.find(t => t.id === id)?.title.slice(0,64);
       deliver(other, "加入同一工作目录：" + JSON.stringify(title) + "，你的编号 " + member.label + "\n" + peerGuide, true);
     }
+  }
+  function release() {
+    me.live = false;
+    for (const file of me.files) {
+      const remaining = [...members].filter(([,m]) => m.live && m.files.has(file));
+      if (remaining.length < 2 && room.conflicts.delete(file) && remaining.length === 1) {
+        deliver(remaining[0]![0], "其他会话已结束对 " + JSON.stringify(file) + " 的处理，请重新读取并核对差异。", true);
+      }
+    }
+    redraw();
   }
   function claim(path: unknown) {
     const file = fileKey(path, cwd);
@@ -95,7 +109,7 @@ export function joinRoom(room: Room, state: WorkspaceState, id: string, threads:
       if (input && typeof input === "object" && !Array.isArray(input)) claim(input.file_path ?? input.path ?? input.notebook_path);
     }
     read(event);
-  }, finish() { me.live = false; redraw(); } };
+  }, finish: release };
 }
 
 // Only accept complete, standalone markers in the root assistant's text.

@@ -159,7 +159,7 @@ fn execute(root: &Path, step: Step, stop: &AtomicBool) -> Result<Evidence, Strin
 
 #[tauri::command]
 pub fn cancel_team_check(id: String) {
-    if let Some(flag) = CHECKS.lock().unwrap().get(&id) {
+    if let Some(flag) = CHECKS.lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
         flag.store(true, Ordering::Release);
     }
 }
@@ -173,7 +173,7 @@ pub async fn team_check(
 ) -> Result<Vec<Evidence>, String> {
     let stop = Arc::new(AtomicBool::new(false));
     {
-        let mut active = CHECKS.lock().unwrap();
+        let mut active = CHECKS.lock().unwrap_or_else(|e| e.into_inner());
         if active.contains_key(&id) {
             return Err("重复验收请求".into());
         }
@@ -206,7 +206,7 @@ pub async fn team_check(
         }
         Ok(evidence)
     }).await;
-    CHECKS.lock().unwrap().remove(&id);
+    CHECKS.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     result.map_err(|e| e.to_string())?
 }
 
@@ -218,16 +218,17 @@ pub async fn team_diff(
     expected: String,
 ) -> Result<String, String> {
     let tasks = task_worktrees_root(&app)?;
-    ensure_isolated_task_worktree(&tasks, &cwd)?;
-    if team_snapshot(&tasks, &cwd)? != expected
-        || super::run_git(Path::new(&cwd), &["rev-parse", "HEAD^{tree}"])?.trim() != base
-    {
-        return Err("待审查快照已改变，未交付。".into());
-    }
-    let diff = super::run_git(
-        Path::new(&cwd),
-        &[
-            "diff",
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_isolated_task_worktree(&tasks, &cwd)?;
+        if team_snapshot(&tasks, &cwd)? != expected
+            || super::run_git(Path::new(&cwd), &["rev-parse", "HEAD^{tree}"])?.trim() != base
+        {
+            return Err("待审查快照已改变，未交付。".into());
+        }
+        let diff = super::run_git(
+            Path::new(&cwd),
+            &[
+                "diff",
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
@@ -245,6 +246,9 @@ pub async fn team_diff(
         return Err("修改包含二进制文件或 Diff 超过 96 KB，请拆分任务或人工审查。".into());
     }
     Ok(diff)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

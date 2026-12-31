@@ -1,7 +1,7 @@
 import {expect,it,vi} from "vitest";
 import {defaultRunSettings} from "../constants";
 import type {AgentSubmitRequest,AgentEvent} from "./agentClient";
-import {modelFailure, probeModel, withBackup} from "./modelReliability";
+import {modelFailure, probeModel, withBackup, retryConnection} from "./modelReliability";
 import {deleteProfile, duplicateProfile, editProfile} from "../components/settings/shared";
 
 const glm={id:"glm",name:"GLM",model:"glm-5.3",baseUrl:"https://open.bigmodel.cn/api/anthropic",apiKey:"key-one",fallbackModel:"",failoverId:"deep"};
@@ -101,4 +101,42 @@ it("still switches to the backup after a notice the app raised itself",async()=>
   const client=withBackup({submit},settings,undefined,()=>false,vi.fn());
   await drain(client.submit(input));
   expect(submit).toHaveBeenCalledTimes(2);
+});
+
+it("retries a transient failure once before any work",async()=>{
+  vi.useFakeTimers();
+  try {
+    let attempts=0;
+    const submit=async function*(){ if (++attempts===1) throw Error("ECONNRESET"); yield ok; };
+    const timer=vi.fn();
+    const result=drain(retryConnection({submit},()=>false,timer).submit(input));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await result).toEqual([ok]);
+    expect(attempts).toBe(2);
+    expect(timer).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+it("never replays a started edit",async()=>{
+  const submit=vi.fn(async function*(){
+    yield {type:"tool_start",name:"Edit",toolUseId:"edit"} as const;
+    throw Error("ECONNRESET");
+  });
+  await expect(drain(retryConnection({submit},()=>false,vi.fn()).submit(input))).rejects.toThrow("ECONNRESET");
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it("only reports web calls verified by a matching tool result",async()=>{
+  const {checkCapabilities}=await import("./capabilityProbe");
+  const bot={id:"b",name:"研究员",instructions:"私有指令",memory:"私有记忆"};
+  const submit=vi.fn(async function*(request:AgentSubmitRequest){
+    yield {type:"tool_start",name:"WebFetch",toolUseId:"f"} as const;
+    yield {type:"tool_stop",toolUseId:"f",content:"Example Domain"} as const;
+    yield ok;
+  });
+  const result=await checkCapabilities({submit},bot,settings,"probe",["WebSearch","WebFetch"]);
+  expect(result).toContain("搜索 未验证");
+  expect(result).toContain("网页读取 调用成功");
+  const request=submit.mock.calls[0][0];
+  expect(request).toMatchObject({tools:[],settingSources:[],mcpServers:{},persistSession:false});
+  expect(request.prompt).not.toContain("私有");
 });

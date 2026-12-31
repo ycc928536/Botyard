@@ -208,13 +208,20 @@ function runCommand(
   cwd: string,
   options: Pick<CodebenchMcpOptions, "spawn" | "timeoutMs" | "outputLimit">,
 ): Promise<ProcessOutput> {
+  const useDefaultSpawn = !options.spawn;
   const spawn = options.spawn ?? (nodeSpawn as unknown as SpawnFunction);
   const outputLimit = options.outputLimit ?? DEFAULT_OUTPUT_LIMIT;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   return new Promise((resolve) => {
-    let child: SpawnProcess;
+    let child: SpawnProcess & { pid?: number };
+    const detached = useDefaultSpawn && process.platform !== "win32";
     try {
-      child = spawn(command, args, { cwd, shell: false, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(command, args, {
+        cwd,
+        shell: false,
+        stdio: ["ignore", "pipe", "pipe"],
+        ...(detached ? { detached: true } : {}),
+      } as Parameters<SpawnFunction>[2]);
     } catch (error) {
       resolve({ ...processFailure(error), stdout: "", stderr: "", timedOut: false, outputTruncated: false });
       return;
@@ -225,10 +232,12 @@ function runCommand(
     let outputTruncated = false;
     let timedOut = false;
     let settled = false;
+    let killEscalation: ReturnType<typeof setTimeout> | undefined;
     const finish = (result: Omit<ProcessOutput, "stdout" | "stderr" | "timedOut" | "outputTruncated">) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
+      if (killEscalation) clearTimeout(killEscalation);
       const completed: ProcessOutput = { ...result, stdout, stderr, timedOut, outputTruncated };
       resolve(completed);
     };
@@ -239,9 +248,22 @@ function runCommand(
       outputTruncated = true;
       return truncate(merged, outputLimit);
     };
+    const terminate = (signal: NodeJS.Signals) => {
+      if (detached && typeof child.pid === "number" && child.pid > 0) {
+        try {
+          process.kill(-child.pid, signal);
+          return;
+        } catch {
+          // Fall back to signaling the direct child.
+        }
+      }
+      child.kill(signal);
+    };
     const timeout = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
+      terminate("SIGTERM");
+      killEscalation = setTimeout(() => terminate("SIGKILL"), 1_500);
+      (killEscalation as { unref?: () => void }).unref?.();
     }, timeoutMs);
 
     child.stdout?.on("data", (chunk) => { stdout = append(stdout, chunk); });

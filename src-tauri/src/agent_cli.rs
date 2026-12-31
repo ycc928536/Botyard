@@ -36,8 +36,7 @@ pub(super) fn search_dirs() -> Vec<PathBuf> {
 }
 
 /// PATH for the sidecar, so skills find the same tools the app itself looks for.
-#[tauri::command]
-pub fn tool_search_path() -> Result<String, String> {
+pub fn tool_search_path_sync() -> Result<String, String> {
     let mut seen = std::collections::HashSet::new();
     let dirs = search_dirs()
         .into_iter()
@@ -46,6 +45,13 @@ pub fn tool_search_path() -> Result<String, String> {
         .map_err(|error| error.to_string())?
         .into_string()
         .map_err(|_| "PATH 不是有效的 UTF-8".into())
+}
+
+#[tauri::command]
+pub async fn tool_search_path() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(tool_search_path_sync)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 pub(super) fn executable(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
@@ -66,18 +72,22 @@ pub(super) fn executable(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
 }
 
 #[tauri::command]
-pub fn detect_agent_clis() -> Vec<String> {
-    let dirs = search_dirs();
-    ["claude", "codex", "gemini", "agy"]
-        .into_iter()
-        .filter(|name| executable(&dirs, name).is_some())
-        .map(String::from)
-        .collect()
+pub async fn detect_agent_clis() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let dirs = search_dirs();
+        ["claude", "codex", "gemini", "agy"]
+            .into_iter()
+            .filter(|name| executable(&dirs, name).is_some())
+            .map(String::from)
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
 pub fn cancel_codex_run(run_id: String, runs: tauri::State<'_, Runs>) -> bool {
-    let active = runs.0.lock().unwrap();
+    let active = runs.0.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(cancelled) = active.get(&run_id) {
         cancelled.store(true, Ordering::Release);
         return true;
@@ -101,6 +111,7 @@ const CODEX_EXEC_ARGS: [&str; 9] = [
 /// Streams one Codex turn as JSONL. Each line is forwarded to the window as a
 /// `codex://event/<run_id>` event; the final message is returned for the caller.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn run_codex_stream(
     app: tauri::AppHandle,
     run_id: String,
@@ -135,7 +146,7 @@ pub async fn run_codex_stream(
     }
     let cancelled = Arc::new(AtomicBool::new(false));
     {
-        let mut active = runs.0.lock().unwrap();
+        let mut active = runs.0.lock().unwrap_or_else(|e| e.into_inner());
         if active.contains_key(&run_id) {
             return Err("该 Codex 任务已在执行。".into());
         }
@@ -179,7 +190,7 @@ pub async fn run_codex_stream(
         stream(emit, cmd, prompt, &cancelled, timeout)
     })
     .await;
-    runs.0.lock().unwrap().remove(&run_id);
+    runs.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&run_id);
     result.map_err(|e| e.to_string())?
 }
 
@@ -208,9 +219,22 @@ fn stream<S: Fn(String) + Send + 'static>(
     let stderr = child.stderr.take().unwrap();
     let input = thread::spawn(move || stdin.write_all(prompt.as_bytes()));
     let errors = thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stderr.take(64 * 1024).read_to_string(&mut text);
-        text
+        // Always drain stderr to EOF so a verbose child never blocks on a full OS pipe buffer.
+        let mut kept = Vec::new();
+        let mut buf = [0u8; 4096];
+        let mut reader = stderr;
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let remaining = (64 * 1024usize).saturating_sub(kept.len());
+                    if remaining > 0 {
+                        kept.extend_from_slice(&buf[..n.min(remaining)]);
+                    }
+                }
+            }
+        }
+        String::from_utf8_lossy(&kept).into_owned()
     });
     let lines = thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
@@ -295,7 +319,7 @@ mod tests {
 
     #[test]
     fn tool_search_path_has_homebrew_and_no_duplicates() {
-        let joined = tool_search_path().unwrap();
+        let joined = tool_search_path_sync().unwrap();
         let dirs: Vec<_> = env::split_paths(&joined).collect();
         assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
         let unique: std::collections::HashSet<_> = dirs.iter().collect();

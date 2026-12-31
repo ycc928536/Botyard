@@ -213,6 +213,25 @@ export function AppearanceSettings({ settings, onChange, searchField }: Appearan
           </select>
         </div>
 
+        <div className="appearance-row appearance-material">
+          <div className="material-controls">
+            <label>界面圆角
+              <input type="range" min="0" max="20" aria-label="界面圆角" value={appearance.cornerRadius??10}
+                onChange={e=>patchAppearance({cornerRadius:Number(e.target.value)})}/>
+              <output>{appearance.cornerRadius??10} px</output>
+            </label>
+            <label>界面透明度
+              <input type="range" min="0" max="85" aria-label="界面透明度" value={appearance.glass??0}
+                onChange={e=>patchAppearance({glass:Number(e.target.value)})}/>
+              <output>{appearance.glass??0}%</output>
+            </label>
+            <small>同时调整侧栏和主对话区的毛玻璃透明度。</small>
+          </div>
+          <div aria-hidden="true" className="material-preview">
+            <div><b>Botyard</b><i/><i/><i/></div>
+            <div><i/><i/><i/></div>
+          </div>
+        </div>
         {/* 文字大小 */}
         <div className="appearance-row appearance-inline-row">
           <div className="appearance-row-copy">

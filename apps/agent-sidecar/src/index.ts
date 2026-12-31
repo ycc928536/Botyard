@@ -52,6 +52,7 @@ export async function runSidecarCommandLoop(options: SidecarCommandLoopOptions =
 
   let buffer = "";
   const decoder = new StringDecoder("utf8");
+  const inFlight = new Set<Promise<void>>();
   try {
     for await (const chunk of input) {
       buffer += decoder.write(Buffer.from(chunk));
@@ -59,7 +60,7 @@ export async function runSidecarCommandLoop(options: SidecarCommandLoopOptions =
       while (newlineIndex >= 0) {
         const line = buffer.slice(0, newlineIndex);
         buffer = buffer.slice(newlineIndex + 1);
-        if (!(await handleLine(line, manager, emit, shutdown))) {
+        if (!(await handleLine(line, manager, emit, shutdown, inFlight))) {
           input.destroy?.();
           return;
         }
@@ -69,7 +70,10 @@ export async function runSidecarCommandLoop(options: SidecarCommandLoopOptions =
 
     buffer += decoder.end();
     if (buffer.trim()) {
-      await handleLine(buffer, manager, emit, shutdown);
+      await handleLine(buffer, manager, emit, shutdown, inFlight);
+    }
+    if (inFlight.size > 0) {
+      await Promise.allSettled([...inFlight]);
     }
   } finally {
     await shutdown();
@@ -77,11 +81,22 @@ export async function runSidecarCommandLoop(options: SidecarCommandLoopOptions =
   }
 }
 
+function shouldRunConcurrently(command: SidecarCommand): boolean {
+  if (command.type === "start") return true;
+  if (command.type !== "control") return false;
+  return command.action === "skill_market"
+    || command.action === "inspect"
+    || command.action === "list_skills"
+    || command.action === "rewind_preview"
+    || command.action === "rewind_apply";
+}
+
 async function handleLine(
   line: string,
   manager: CommandManager,
   emit: (envelope: SidecarEnvelope) => void,
   shutdown: () => Promise<void>,
+  inFlight: Set<Promise<void>>,
 ): Promise<boolean> {
   if (!line.trim()) return true;
 
@@ -101,11 +116,19 @@ async function handleLine(
     await shutdown();
     return false;
   }
-  try {
-    await manager.handle(command);
-  } catch (error) {
-    emitCommandError(emit, "runId" in command ? command.runId : sidecarRunId, "sidecar_command_handler_error", error);
+  const run = async () => {
+    try {
+      await manager.handle(command);
+    } catch (error) {
+      emitCommandError(emit, "runId" in command ? command.runId : sidecarRunId, "sidecar_command_handler_error", error);
+    }
+  };
+  if (shouldRunConcurrently(command)) {
+    const task = run().finally(() => { inFlight.delete(task); });
+    inFlight.add(task);
+    return true;
   }
+  await run();
   return true;
 }
 

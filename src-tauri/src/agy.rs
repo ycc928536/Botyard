@@ -75,7 +75,7 @@ fn spawn_running(
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
 
-    let mut lock = state.lock().unwrap();
+    let mut lock = state.lock().unwrap_or_else(|e| e.into_inner());
     static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
     let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
     if let Some(old) = lock.take() {
@@ -124,21 +124,21 @@ fn send_line(state: &Mutex<Option<Running>>, generation: u64, line: &str) -> Res
     // The global `Agy` lock is released before the write, so a slow or blocked pipe can
     // never stall another command that needs it (agy_stop, or the next agy_send).
     let stdin = {
-        let lock = state.lock().unwrap();
+        let lock = state.lock().unwrap_or_else(|e| e.into_inner());
         let running = lock
             .as_ref()
             .filter(|running| running.generation == generation)
             .ok_or_else(|| "Antigravity 进程已经不是当前实例。".to_string())?;
         running.stdin.clone()
     };
-    let mut stdin = stdin.lock().unwrap();
+    let mut stdin = stdin.lock().unwrap_or_else(|e| e.into_inner());
     writeln!(stdin, "{line}").map_err(|error: std::io::Error| error.to_string())?;
     stdin.flush().map_err(|error: std::io::Error| error.to_string())
 }
 
 fn stop_running(state: &Mutex<Option<Running>>, generation: u64) {
     let running = {
-        let mut lock = state.lock().unwrap();
+        let mut lock = state.lock().unwrap_or_else(|e| e.into_inner());
         if lock.as_ref().map(|running| running.generation) == Some(generation) {
             lock.take()
         } else {
@@ -225,12 +225,16 @@ pub fn agy_start(app: tauri::AppHandle, state: tauri::State<'_, Agy>) -> Result<
         .env("PATH", env::join_paths(dirs).map_err(|error| error.to_string())?);
     let (generation, stdout, stderr) = spawn_running(&state.0, cmd)?;
     let app = app.clone();
+    let app_reap = app.clone();
     forward(generation, stdout, stderr, move |generation, line, exit| {
-        use tauri::Emitter;
+        use tauri::{Emitter, Manager};
         if let Some(line) = line {
             let _ = app.emit("agy://event", json!({ "generation": generation, "line": line }));
         }
         if let Some(exit) = exit {
+            if let Some(agy_state) = app_reap.try_state::<Agy>() {
+                stop_running(&agy_state.0, generation);
+            }
             let _ = app.emit("agy://event", json!({ "generation": generation, "exit": exit }));
         }
     });
@@ -247,13 +251,17 @@ pub fn agy_stop(generation: u64, state: tauri::State<'_, Agy>) {
     stop_running(&state.0, generation);
 }
 
-#[tauri::command(async)]
-pub fn agy_model_list() -> Result<Vec<AgyModel>, String> {
-    let dirs = search_dirs();
-    let binary = executable(&dirs, "agy").ok_or("未找到 agy，请先安装 Antigravity CLI。")?;
-    let mut cmd = Command::new(binary);
-    cmd.arg("models").env("PATH", env::join_paths(dirs).map_err(|error| error.to_string())?);
-    run_model_list(cmd, Duration::from_secs(30))
+#[tauri::command]
+pub async fn agy_model_list() -> Result<Vec<AgyModel>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let dirs = search_dirs();
+        let binary = executable(&dirs, "agy").ok_or("未找到 agy，请先安装 Antigravity CLI。")?;
+        let mut cmd = Command::new(binary);
+        cmd.arg("models").env("PATH", env::join_paths(dirs).map_err(|error| error.to_string())?);
+        run_model_list(cmd, Duration::from_secs(30))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Ends whatever process is running, regardless of generation. Called once on normal app exit;
@@ -261,7 +269,7 @@ pub fn agy_model_list() -> Result<Vec<AgyModel>, String> {
 pub fn stop_on_exit(app: &tauri::AppHandle) {
     use tauri::Manager;
     let Some(state) = app.try_state::<Agy>() else { return };
-    let running = state.0.lock().unwrap().take();
+    let running = state.0.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(running) = running {
         drop(running.stdin);
         let mut child = running.child;

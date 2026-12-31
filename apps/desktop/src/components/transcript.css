@@ -103,9 +103,6 @@
   max-height: 320px;
   object-fit: contain;
 }
-@media (prefers-reduced-motion: reduce) {
-  .conversation > .agent-line { animation: none; }
-}
 
 .agent-line .reply-author {
   display: flex;
@@ -187,7 +184,6 @@
   text-rendering: optimizeLegibility;
 }
 .conversation:not(.group-chat) .markdown-message :is(h2,h3,h4) {
-  letter-spacing: -.015em;
   margin-bottom: -4px;
 }
 .conversation:not(.group-chat) .markdown-message h2 { font-size: 1.3em; }

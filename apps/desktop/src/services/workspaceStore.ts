@@ -145,30 +145,33 @@ export async function loadWorkspaceState(defaults: WorkspaceState): Promise<Work
 /** What the database already holds, so a save only sends the conversations that changed. */
 let savedRuns = new Map<string, RunState>();
 
+export function resetSavedWorkspaceRuns(): void {
+  savedRuns = new Map();
+}
+
+function stripTransientRunState(run: RunState): RunState {
+  return {
+    ...run,
+    events: [],
+    pendingApprovalId: undefined,
+    pendingApprovalMessage: undefined,
+    pendingApprovalToolName: undefined,
+    pendingApprovalInput: undefined,
+    pendingApprovalDetails: undefined,
+    approvalQueue: undefined,
+    approvalActionPending: undefined,
+    approvalActionError: undefined,
+    approvalActionStalled: undefined
+  };
+}
+
 export async function persistWorkspaceState(state: WorkspaceState): Promise<void> {
   // Live inspector events and the in-flight approval's raw input/queue are transient and process-local.
-  const persisted: WorkspaceState = {
-    ...state,
-    runStateByThread: Object.fromEntries(
-      Object.entries(state.runStateByThread).map(([id, run]) => [id, {
-        ...run,
-        events: [],
-        pendingApprovalId: undefined,
-        pendingApprovalMessage: undefined,
-        pendingApprovalToolName: undefined,
-        pendingApprovalInput: undefined,
-        pendingApprovalDetails: undefined,
-        approvalQueue: undefined,
-        approvalActionPending: undefined,
-        approvalActionError: undefined,
-        approvalActionStalled: undefined
-      }])
-    )
-  };
+  const { runStateByThread, ...base } = state;
+  const current = new Map(Object.entries(runStateByThread));
+  const changedEntries = Object.entries(runStateByThread).filter(([id, run]) => savedRuns.get(id) !== run);
+  const changed = Object.fromEntries(changedEntries.map(([id, run]) => [id, stripTransientRunState(run)]));
   try {
-    const { runStateByThread, ...base } = persisted;
-    const current = new Map(Object.entries(state.runStateByThread));
-    const changed = Object.fromEntries(Object.entries(runStateByThread).filter(([id]) => savedRuns.get(id) !== current.get(id)));
     await invoke("save_workspace_state", { state: base, changed, threadIds: [...current.keys()] });
     savedRuns = current;
   } catch (error) {
@@ -178,6 +181,10 @@ export async function persistWorkspaceState(state: WorkspaceState): Promise<void
     }
     console.error("保存工作区状态失败，已回退到本地存储:", error);
     if (typeof window === "undefined") return;
+    const persisted: WorkspaceState = {
+      ...base,
+      runStateByThread: Object.fromEntries(Object.entries(runStateByThread).map(([id, run]) => [id, stripTransientRunState(run)]))
+    };
     window.localStorage.setItem(WORKSPACE_STATE_STORAGE_KEY, JSON.stringify(persisted));
   }
 }
@@ -216,6 +223,9 @@ function normalizeThreads(value: unknown): ThreadItem[] {
     return [{
       id: typeof record.id === "string" && record.id.trim() ? record.id : `thread-${index}`,
       title: typeof record.title === "string" && record.title.trim() ? record.title : "新对话",
+      ...(record.pinned === true && { pinned: true }),
+      ...(record.favorite === true && { favorite: true }),
+      ...(Array.isArray(record.tags) && { tags: record.tags.filter(tag => typeof tag === "string").slice(0, 8) }),
       age: typeof record.age === "string" && record.age.trim() ? record.age : "刚刚",
       status: normalizeThreadStatus(record.status),
       ...(Number.isFinite(record.updatedAt) && { updatedAt: record.updatedAt }),
@@ -312,6 +322,7 @@ function normalizeTranscript(value: unknown): TranscriptItem[] {
 
     return [{
       id: typeof record.id === "string" && record.id.trim() ? record.id : `message-${index}`,
+      ...(Number.isFinite(record.timestamp) && { timestamp: record.timestamp }),
       text: record.text,
       author: typeof record.author === "string" ? record.author.trim() || undefined : undefined,
       botId: typeof record.botId === "string" && record.botId ? record.botId : undefined,
@@ -371,6 +382,7 @@ function normalizeLastRun(value: unknown): RunState["lastRun"] {
   const hasTurnTokens = tokensBasis === "turn" && typeof tokens === "number" && Number.isFinite(tokens) && tokens >= 0;
   return {
     durationMs, tools, files, failed,
+    ...(typeof record.costUsd === "number" && Number.isFinite(record.costUsd) && record.costUsd >= 0 && { costUsd: record.costUsd }),
     ...(typeof finishedAt === "number" && Number.isFinite(finishedAt) && finishedAt >= 0 ? { finishedAt } : {}),
     ...(hasTurnTokens ? { tokens, tokensBasis: "turn" as const } : {}),
     ...(typeof contextPct === "number" && Number.isFinite(contextPct) && contextPct >= 0 ? { contextPct } : {})

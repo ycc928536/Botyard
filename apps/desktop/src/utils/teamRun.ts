@@ -165,7 +165,7 @@ export async function* runTeam(options: Options): AsyncGenerator<AgentEvent> {
     // Judged on the request as it will run, with this member's folder and tools.
     const onCodex = botRuntime(bot, options.codex ? "codex" : "sdk") === "codex";
     turnRequest.systemPrompt = readOnly ? buildReadOnlyPreamble(bot) : composeTurnPrompt({
-      mode: promptMode({ bot, cwd: turnRequest.cwd, tools: turnRequest.tools, permissionMode: turnRequest.permissionMode, codex: onCodex }),
+      mode: bot.noTools && bot.policy?.publicWeb ? "web" : promptMode({ bot, cwd: turnRequest.cwd, tools: turnRequest.tools, permissionMode: turnRequest.permissionMode, codex: onCodex }),
       codex: onCodex,
       userPrompt: request.systemPrompt ?? "", bot, project: request.cwd, query: request.prompt + "\n" + prompt.slice(-800),
       inlineSkills: skills?.inline, team: true,

@@ -106,6 +106,10 @@ export function createCodexClient(deps: { invoke?: Invoke; listen?: Listen } = {
           yield { type: "error", message: error instanceof Error ? error.message : String(error) };
         }
       } finally {
+        if (!run.cancelled && !finished) {
+          run.cancelled = true;
+          void call<boolean>("cancel_codex_run", { runId }).catch(() => undefined);
+        }
         unlisten?.();
         active.delete(runId);
       }
